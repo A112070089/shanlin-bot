@@ -3,7 +3,7 @@
 Shanlin clinic settings: read-only session snapshot of its ORIGINAL 8001 admin API.
 Shanlin self-pay catalog: read-only snapshot of the ORIGINAL local JSON.
 Yidian: separate local credentials/config; no Firebase provisioned by this pilot.
-Never writes into original booking_config, appointments or self-pay data.
+Appointment management delegates authenticated changes to the original Shanlin API.
 """
 from __future__ import annotations
 
@@ -1230,7 +1230,8 @@ def fetch_shanlin_live_appointments(sess):
     rows = data.get('appointments') if isinstance(data,dict) else None
     if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
         raise HTTPException(503, '山林正式預約 API 回傳格式不正確')
-    return {'clinicId':'shanlin','isSynthetic':False,'readOnly':True,'appointments':rows}
+    from shanlin_appointment_admin import attach_revisions
+    return {'clinicId':'shanlin','isSynthetic':False,'readOnly':True,'appointments':attach_revisions(rows)}
 
 # SHANLIN-QUESTION-ADMIN-V1: use existing clinic session plus transient reauthentication.
 # Never retain the original administrator password or broaden appointment read tokens.
@@ -1401,3 +1402,8 @@ def save_shanlin_questions(body: QuestionSaveIn, request: Request, response: Res
     audit('shanlin_questions_published', sess['username'], 'shanlin')
     return {'success': True, 'clinicId': 'shanlin', 'questions': actual,
             'revision': _question_revision(actual)}
+
+
+# SHANLIN-APPOINTMENT-ADMIN-V1
+from shanlin_appointment_admin import install_routes as _install_appointment_admin
+_install_appointment_admin(router)

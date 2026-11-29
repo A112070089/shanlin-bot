@@ -25,6 +25,8 @@ ALLOWED = {
     API+'/admin/import-excel', API+'/admin/catalog/draft', API+'/admin/catalog/publish',
     API+'/admin/integration', API+'/admin/health',
     API+'/admin/shanlin/questions/load', API+'/admin/shanlin/questions/save',
+    # SHANLIN-APPOINTMENT-ADMIN-V1
+    API+'/admin/shanlin/appointment-admin',
 }
 STORED_MUTATIONS = {API+'/admin/staff', API+'/admin/import-excel',
                     API+'/admin/catalog/draft', API+'/admin/catalog/publish'}

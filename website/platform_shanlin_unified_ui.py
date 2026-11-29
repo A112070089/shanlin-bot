@@ -153,4 +153,6 @@ def unified_frame() -> str:
   const todayCount=allAppts.filter(a=>active(a)&&a.date===today).length;
   const weekCount=allAppts.filter(a=>active(a)&&a.date>=monday&&a.date<=sunday).length;''',
       'today/weekly stats')
-    return source
+    # SHANLIN-APPOINTMENT-ADMIN-V1
+    from shanlin_appointment_admin import appointment_frame
+    return appointment_frame(source)
