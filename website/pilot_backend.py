@@ -824,6 +824,15 @@ def shanlin_login(body:LegacyLoginIn, request:Request, response:Response):
     sess['legacyConfig']=legacy_config
     sess['legacyConfigError']=legacy_error
     sess['legacyConfigReadAt']=now_iso() if legacy_config else None
+    # QUESTION-LOGIN-SNAPSHOT-V2: use the password already supplied at login,
+    # then retain only question data in the authenticated in-memory session.
+    try:
+        initial_questions = _question_list(_question_upstream(body.password, timeout=5))
+        sess['legacyQuestions'] = deepcopy(initial_questions)
+        sess['legacyQuestionsReadAt'] = now_iso()
+    except HTTPException:
+        # A temporary question-service failure must not prevent normal admin login.
+        sess['legacyQuestionsError'] = '登入時無法載入問診題目，請稍後重新登入更新。'
     issue_cookie(request,response,token)
     audit('shanlin_legacy_bridge_login',body.username,'shanlin')
     return {'success':True,'clinicId':'shanlin','role':'clinic_admin',
@@ -1222,3 +1231,173 @@ def fetch_shanlin_live_appointments(sess):
     if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
         raise HTTPException(503, '山林正式預約 API 回傳格式不正確')
     return {'clinicId':'shanlin','isSynthetic':False,'readOnly':True,'appointments':rows}
+
+# SHANLIN-QUESTION-ADMIN-V1: use existing clinic session plus transient reauthentication.
+# Never retain the original administrator password or broaden appointment read tokens.
+from pydantic import SecretStr
+
+class QuestionAccessIn(BaseModel):
+    password: SecretStr = Field(repr=False, exclude=True)
+
+class QuestionLoadIn(BaseModel):
+    password: SecretStr | None = Field(default=None, repr=False, exclude=True)
+
+class QuestionSaveIn(QuestionAccessIn):
+    questions: list[dict]
+    revision: str
+
+
+def _question_owner(sess):
+    if (sess.get('clinic') != 'shanlin' or sess.get('role') != 'clinic_admin'
+            or (sess.get('legacyConfig') or {}).get('name') != '山林診所'):
+        raise HTTPException(403, '僅限已驗證的山林診所管理員')
+
+
+def _question_reauthenticate(request, sess, password):
+    _question_owner(sess)
+    ip = check_login_limit(request)
+    if not password or len(password) > 256:
+        fail_login(ip)
+    # Read-only clinic ownership check also verifies the supplied current password.
+    config, error = fetch_shanlin_clinic_config(password)
+    if config is None:
+        with _lock:
+            _failed[ip].append(time.monotonic())
+        raise HTTPException(403, '管理密碼或山林資料來源驗證失敗，請核對後再試')
+
+
+def _question_upstream(password, method='GET', questions=None, *, timeout=15):
+    # Fixed destination and methods. Never accept a caller-supplied API URL.
+    if method not in ('GET', 'PUT'):
+        raise HTTPException(405, '不支援的題目操作')
+    base = _legacy_url_for('/api/admin/clinic-config').rsplit('/', 1)[0]
+    req = urllib.request.Request(base + '/questions',
+        data=json.dumps({'questions': questions}, ensure_ascii=False).encode('utf-8') if method == 'PUT' else None,
+        headers={'Accept': 'application/json', 'Content-Type': 'application/json', 'X-Admin-Password': password},
+        method=method)
+    try:
+        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as response:
+            raw = response.read(128*1024+1)
+            if len(raw) > 128*1024:
+                raise ValueError('response too large')
+            data = json.loads(raw.decode('utf-8'))
+            if not isinstance(data, dict) or data.get('success') is False:
+                raise ValueError('invalid response')
+            return data
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise HTTPException(403, '原山林管理密碼驗證失敗') from None
+        raise HTTPException(503, '題目服務未完成回應；請重新載入確認目前設定，勿直接重複發布') from None
+    except (OSError, ValueError, TypeError):
+        raise HTTPException(503, '題目服務未完成回應；請重新載入確認目前設定，勿直接重複發布') from None
+
+
+def _question_revision(questions):
+    # Firebase omits empty lists and null values; Pydantic serializes number limits
+    # as floats. Compare the question schema, not storage-only formatting differences.
+    defaults = {'id': '', 'label': '', 'prompt': '', 'type': 'text', 'options': [],
+                'unit': '', 'min': None, 'max': None, 'followUp': '',
+                'required': True, 'enabled': True, 'appliesTo': 'all'}
+    canonical = []
+    for q in questions:
+        entry = deepcopy(q)
+        for key, value in defaults.items():
+            entry.setdefault(key, deepcopy(value))
+        entry['options'] = entry['options'] or []
+        for key in ('min', 'max'):
+            if entry[key] is not None:
+                entry[key] = float(entry[key])
+        canonical.append(entry)
+    return sha256(json.dumps(canonical, ensure_ascii=False, sort_keys=True,
+        separators=(',', ':'), allow_nan=False).encode('utf-8')).hexdigest()
+
+def _question_list(data):
+    questions = data.get('questions')
+    if not isinstance(questions, list) or any(not isinstance(q, dict) for q in questions):
+        raise HTTPException(502, '題目服務回傳格式異常，未載入或變更設定')
+    return questions
+
+
+def _validate_questions(questions):
+    if len(questions) > 100:
+        raise HTTPException(422, '題目最多 100 題')
+    try:
+        if len(json.dumps(questions, ensure_ascii=False, allow_nan=False).encode('utf-8')) > 60000:
+            raise ValueError('too large')
+    except (ValueError, TypeError):
+        raise HTTPException(422, '題目內容過大或數字格式異常') from None
+    ids, labels = set(), set()
+    for q in questions:
+        for key, limit in [('id', 120), ('label', 100), ('prompt', 2000)]:
+            if not isinstance(q.get(key), str) or not q[key].strip() or len(q[key]) > limit:
+                raise HTTPException(422, '題目識別碼、名稱或問句格式不正確')
+        if q['id'] in ids or q['label'].strip() in labels:
+            raise HTTPException(422, '題目識別碼或名稱重複')
+        ids.add(q['id']); labels.add(q['label'].strip())
+        if q.get('type') not in ('text', 'number', 'choice', 'yesno', 'bmi'):
+            raise HTTPException(422, '不支援的題型，請先核對題目')
+        if q.get('appliesTo') not in ('all', 'elderly', 'self_pay'):
+            raise HTTPException(422, '題目適用流程不正確')
+        if not isinstance(q.get('enabled'), bool) or not isinstance(q.get('required'), bool):
+            raise HTTPException(422, '題目啟用與必答狀態不正確')
+        opts = q.get('options', [])
+        if (not isinstance(opts, list) or len(opts) > 50
+                or any(not isinstance(o, str) or not o.strip() or len(o) > 150 for o in opts)):
+            raise HTTPException(422, '題目選項格式不正確')
+        if q['type'] == 'choice' and (len(opts) < 2 or len(set(opts)) != len(opts)):
+            raise HTTPException(422, '單選題至少需要兩個不重複的選項')
+        for key, limit in [('unit', 40), ('followUp', 2000)]:
+            if not isinstance(q.get(key, ''), str) or len(q.get(key, '')) > limit:
+                raise HTTPException(422, '單位或追問內容格式不正確')
+        for key in ('min', 'max'):
+            v = q.get(key)
+            if v is not None and (type(v) not in (int, float) or not (-1e9 <= v <= 1e9)):
+                raise HTTPException(422, '題目數字範圍不正確')
+        if q.get('min') is not None and q.get('max') is not None and q['min'] > q['max']:
+            raise HTTPException(422, '最小值不可大於最大值')
+    return questions
+
+
+@router.post('/api/pilot/admin/shanlin/questions/load')
+def load_shanlin_questions(request: Request, response: Response,
+                           body: QuestionLoadIn, sess=Depends(require_clinic_mutation)):
+    response.headers['Cache-Control'] = 'no-store'
+    _question_owner(sess)
+    # Explicit recovery uses the same transient password validation as publishing.
+    # Normal viewing still uses the login snapshot and needs no extra password.
+    if body.password is not None:
+        password = body.password.get_secret_value()
+        _question_reauthenticate(request, sess, password)
+        current = _question_list(_question_upstream(password))
+        sess['legacyQuestions'] = deepcopy(current)
+        sess['legacyQuestionsReadAt'] = now_iso()
+    questions = sess.get('legacyQuestions')
+    if not isinstance(questions, list):
+        raise HTTPException(409, sess.get('legacyQuestionsError') or
+            '請登出再登入一次，即可自動載入問診題目，不需要另外輸入密碼。')
+    return {'clinicId': 'shanlin', 'questions': deepcopy(questions),
+            'revision': _question_revision(questions),
+            'loadedAt': sess.get('legacyQuestionsReadAt'), 'source': 'login_snapshot'}
+
+
+@router.post('/api/pilot/admin/shanlin/questions/save')
+def save_shanlin_questions(body: QuestionSaveIn, request: Request, response: Response,
+                           sess=Depends(require_clinic_mutation)):
+    response.headers['Cache-Control'] = 'no-store'
+    _question_owner(sess)
+    questions = _validate_questions(body.questions)
+    if not re.fullmatch(r'[a-f0-9]{64}', body.revision):
+        raise HTTPException(422, '題目版本格式不正確，請重新載入')
+    _question_reauthenticate(request, sess, body.password.get_secret_value())
+    current = _question_list(_question_upstream(body.password.get_secret_value()))
+    if not compare_digest(_question_revision(current), body.revision):
+        raise HTTPException(409, '上線題目與本次登入載入的版本不同；本次尚未發布。請先保留編輯內容，再按「重新讀取上線題目」核對。')
+    _question_upstream(body.password.get_secret_value(), 'PUT', questions)
+    actual = _question_list(_question_upstream(body.password.get_secret_value()))
+    if _question_revision(actual) != _question_revision(questions):
+        raise HTTPException(409, '發布後讀回的題目不同，請重新載入核對，勿直接重複發布')
+    sess['legacyQuestions'] = deepcopy(actual)
+    sess['legacyQuestionsReadAt'] = now_iso()
+    audit('shanlin_questions_published', sess['username'], 'shanlin')
+    return {'success': True, 'clinicId': 'shanlin', 'questions': actual,
+            'revision': _question_revision(actual)}

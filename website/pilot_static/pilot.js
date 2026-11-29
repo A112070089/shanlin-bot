@@ -47,6 +47,8 @@
   }
   const show=(name)=>{
     screen=name;
+    if(name!=='adminView')resetQuestionAdmin();
+    if($('qAdminTab'))$('qAdminTab').hidden=!(name==='adminView'&&clinic==='shanlin');
     if($('shanlinHomeLink'))$('shanlinHomeLink').hidden=!(name==='adminView' && clinic==='shanlin');
     if($('myAccountBtn')){
       $('myAccountBtn').hidden=!(name==='adminView' && ['yidian','shanlin'].includes(clinic));
@@ -511,10 +513,12 @@
       const label=document.createElement('span');label.textContent=name;line.append(mark,label);area.append(line);}
   }
   function switchAdminPane(pane){
-    if(!['overview','clinic','staff','catalog','appointments'].includes(pane))pane='overview';
+    if(pane==='questions'&&clinic!=='shanlin')pane='overview';
+    if(pane==='questions'&&!qLoaded&&!qBusy)void loadQuestionSnapshot();
+    if(!['overview','clinic','staff','catalog','appointments','questions'].includes(pane))pane='overview';
     currentPane=pane;
     if(pane==='catalog' && clinic==='shanlin' && sourceCatalog===null && !sourceLoading){loadShanlinSourceCatalog();}
-    for(const n of ['overview','clinic','staff','catalog','appointments']){
+    for(const n of ['overview','clinic','staff','catalog','appointments','questions']){
       const section=$(n+'Pane');if(section)section.hidden=n!==pane;
     }
     document.querySelectorAll('[data-admin-pane]').forEach(btn=>{
@@ -589,7 +593,7 @@
   }
   // DOUBTS_CATALOG_UNSAVED_GUARD_V1: do not lose unsaved clinic catalog edits.
   const catalogHasUnsavedChanges=()=>!!(draft?.items?.length && !savedDraft);
-  const anyUnsavedClinicChanges=()=>catalogHasUnsavedChanges()||configDirty||staffDirty;
+  const anyUnsavedClinicChanges=()=>catalogHasUnsavedChanges()||configDirty||staffDirty||qDirty()||qBusy;
   function updateCatalogUnsavedNotice(){
     const summary=$('importSummary');if(!summary||!summary.parentNode)return;
     let notice=$('dcu-unsaved-notice');
@@ -604,11 +608,13 @@
     if(dirty)notice.textContent='尚有未儲存修改：價格、分類、內容或核對狀態可能尚未保存。請按「儲存草稿」，成功後再離開。';
   }
   function confirmDiscardUnsavedClinicChanges(){
+    if(qBusy){toast('題目操作尚未完成，請稍候。',true);return false;}
     if(!anyUnsavedClinicChanges())return true;
     const parts=[];
     if(catalogHasUnsavedChanges())parts.push('自費健檢目錄草稿');
     if(configDirty)parts.push('診所基本資料');
     if(staffDirty)parts.push('科別與醫師');
+    if(qDirty())parts.push('問診題目');
     const prompt='尚有未儲存修改（'+parts.join('、')+'）。\n\n'+
       '離開後，未儲存的修改可能遺失。\n'+
       '按「取消」留在原頁儲存草稿；按「確定」放棄未儲存的修改並離開。';
@@ -616,6 +622,7 @@
     // User explicitly agreed to discard the in-memory draft; no server operation.
     draft=null;savedDraft=false;draftReplacementPending=false;
     configDirty=false;staffDirty=false;
+    resetQuestionAdmin();
     updateCatalogUnsavedNotice();
     return true;
   }
@@ -862,7 +869,202 @@
     const blob=new Blob([JSON.stringify(draft,null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=clinic+'_catalog_draft.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),500);
   }
+  // SHANLIN-QUESTION-ADMIN-V1. Question data stays in memory until explicit publish.
+  const Q_TYPES={text:'簡短文字',number:'數字',choice:'單選題',yesno:'有／沒有',bmi:'身高體重／BMI'};
+  const Q_SCOPES={all:'全部流程',elderly:'只問老人健檢',self_pay:'只問自費健檢'};
+  const Q_TEMPLATES=[
+    {label:'身高體重 / BMI',type:'bmi',prompt:'請告訴我您的身高和體重，例如：身高160公分、體重55公斤。'},
+    {label:'過敏史',type:'yesno',prompt:'請問您有沒有對藥物或食物過敏？',followUp:'請問是對什麼過敏呢？'},
+    {label:'慢性病',type:'yesno',prompt:'請問您有沒有高血壓、糖尿病或其他慢性病？',followUp:'請問是哪一種慢性病呢？'},
+    {label:'目前用藥',type:'text',required:false,prompt:'請問您目前有在吃什麼藥嗎？沒有的話請說「沒有」。'},
+    {label:'抽菸習慣',type:'choice',options:['從不抽菸','已經戒菸','目前有抽菸'],prompt:'請問您有抽菸的習慣嗎？'},
+    {label:'腰圍',type:'number',unit:'公分',min:40,max:200,required:false,prompt:'請問您的腰圍大約幾公分？'},
+    {label:'近一年跌倒',type:'yesno',prompt:'請問您最近一年內有沒有跌倒過？',followUp:'大概跌倒幾次、有沒有受傷呢？'},
+    {label:'緊急聯絡人',type:'text',prompt:'請告訴我一位緊急聯絡人的姓名和電話。'}
+  ];
+  let qItems=[],qSaved=[],qRevision='',qLoaded=false,qBusy=false,qUncertain=false,qEditIndex=null,qAuthAction='',qGeneration=0;
+  const qClone=value=>JSON.parse(JSON.stringify(value));
+  const qDirty=()=>qLoaded && JSON.stringify(qItems)!==JSON.stringify(qSaved);
+  const qNormalize=q=>({...q,options:Array.isArray(q.options)?q.options:[],unit:q.unit||'',min:q.min??null,max:q.max??null,
+    followUp:q.followUp||'',required:q.required!==false,enabled:q.enabled!==false,appliesTo:q.appliesTo||'all'});
+  function resetQuestionAdmin(){
+    qGeneration++;qItems=[];qSaved=[];qRevision='';qLoaded=false;qBusy=false;qUncertain=false;
+    for(const id of ['qAuthDialog','qEditorDialog'])if($(id)?.open)$(id).close();
+    if($('qPassword'))$('qPassword').value='';
+    if($('qList'))renderQuestionAdmin();
+  }
+  function qStatus(message,error=false){
+    const status=$('qStatus');status.textContent=message;status.classList.toggle('q-error',error);
+    status.classList.toggle('q-dirty',!error&&qDirty());
+  }
+  function questionPreview(){
+    const root=$('qPreview');root.replaceChildren();root.classList.add('q-chat');
+    const mode=$('qPreviewMode').value;
+    const active=qItems.filter(q=>q.enabled&&(q.appliesTo==='all'||q.appliesTo===mode));
+    function bubble(role,content,options=[]){
+      const box=document.createElement('div');box.className='q-chat-bubble q-chat-'+role;
+      const copy=document.createElement('div');copy.textContent=content;box.append(copy);
+      if(options.length){const chips=document.createElement('div');chips.className='q-preview-options';
+        for(const value of options){const chip=document.createElement('span');chip.textContent=value;chips.append(chip);}box.append(chips);}
+      root.append(box);
+    }
+    bubble('system','⋯ 方案、姓名、身分證、手機 ⋯');
+    bubble('ai','請問出生年月日（例如 450101）？');
+    bubble('user','民國45年2月2日');
+    if(!qLoaded){bubble('system','題目載入後，會顯示完整示範對話。');return;}
+    if(!active.length)bubble('ai','出生年月日已記錄。');
+    active.forEach((q,i)=>{
+      const head=i===0?'出生年月日已記錄。\n接下來想再請教您 '+active.length+' 個問題。\n\n':'';
+      const options=q.type==='choice'?[...q.options]:q.type==='yesno'?['有','沒有']:[];
+      if(!q.required)options.push('跳過');
+      bubble('ai',head+q.prompt,options);
+      let answer='這裡會顯示民眾的回答';
+      if(q.type==='choice')answer=q.options[0]||'（尚未設定選項）';
+      else if(q.type==='bmi')answer='身高160公分，體重55公斤';
+      else if(q.type==='yesno')answer='有';
+      else if(q.type==='number'){
+        let sample=80;
+        if(q.min!==null&&Number.isFinite(Number(q.min)))sample=Math.max(sample,Number(q.min));
+        if(q.max!==null&&Number.isFinite(Number(q.max)))sample=Math.min(sample,Number(q.max));
+        answer=String(sample)+(q.unit||'');
+      }
+      bubble('user',answer);
+      if(q.type==='yesno'&&q.followUp){bubble('ai',q.followUp);bubble('user','這裡會顯示民眾的補充回答');}
+      if(q.type==='bmi')bubble('ai','已記錄：身高160公分、體重55公斤，BMI 約21.5。');
+    });
+    if(!active.length)bubble('system','目前此流程沒有啟用的自訂題目。');
+    bubble('ai',mode==='self_pay'?'以上資料正確嗎？':'請問您想預約哪一天？');
+    root.scrollTop=0;
+  }
+  function renderQuestionAdmin(){
+    const root=$('qList');if(!root)return;root.replaceChildren();
+    const locked=qBusy||!qLoaded;
+    $('qAdd').disabled=locked;$('qLoad').disabled=qBusy;
+    $('qLoad').hidden=!qUncertain;
+    $('qLoad').setAttribute('aria-hidden',String(!qUncertain));
+    $('qLoad').tabIndex=qUncertain?0:-1;
+    $('qLoad').textContent='重新讀取上線題目';
+    $('qUndo').disabled=locked||!qDirty();$('qPublish').disabled=locked||!qDirty()||qUncertain;
+    if(!qLoaded)root.textContent='正在準備題目；如需更新，請重新登入。';
+    else if(!qItems.length)root.textContent='目前沒有自訂題目，可以新增或使用下方範本。';
+    qItems.forEach((q,i)=>{
+      const card=document.createElement('article');card.className='q-card'+(q.enabled?'':' q-disabled');
+      card.innerHTML=`<div class="q-card-head"><div class="q-card-copy"><h4>${i+1}. ${escapeHTML(q.label)}</h4><p>${escapeHTML(q.prompt)}</p><p class="q-meta">${escapeHTML(Q_TYPES[q.type]||'不支援的題型')}・${escapeHTML(Q_SCOPES[q.appliesTo]||q.appliesTo)}・${q.required?'必答':'可略過'}・${q.enabled?'已啟用':'已停用'}</p></div></div>`;
+      if(q.type==='choice'){const p=document.createElement('p');p.className='q-meta';p.textContent='選項：'+q.options.join('／');card.append(p);}
+      if(q.type==='yesno'&&q.followUp){const p=document.createElement('p');p.className='q-meta';p.textContent='回答有時追問：'+q.followUp;card.append(p);}
+      const actions=document.createElement('div');actions.className='q-card-actions';
+      for(const [label,action,disabled] of [['往上移','up',i===0],['往下移','down',i===qItems.length-1],['編輯','edit',false],[q.enabled?'停用':'啟用','toggle',false],['刪除','delete',false]]){
+        const b=document.createElement('button');b.type='button';b.textContent=label;b.className='outline-button'+(action==='delete'?' q-danger':'');b.disabled=qBusy||disabled;b.setAttribute('aria-label',label+'：'+q.label);
+        b.onclick=()=>questionAction(action,i);actions.append(b);
+      }
+      card.append(actions);root.append(card);
+    });
+    const templates=$('qTemplates');templates.replaceChildren();
+    for(const t of Q_TEMPLATES){const b=document.createElement('button');b.type='button';b.className='outline-button';const used=qItems.some(q=>q.label===t.label);b.textContent=t.label+(used?'（已加入）':'');b.disabled=locked||used;b.onclick=()=>openQuestionEditor(null,t);templates.append(b);}
+    questionPreview();
+  }
+  function questionChanged(){
+    renderQuestionAdmin();
+    if(qUncertain){qStatus('前次發布未完成核對。請先保留編輯內容，再按「重新讀取上線題目」核對；刪除或重加題目不會解除鎖定。',true);return;}
+    qStatus(qDirty()?'尚有未發布修改。請按「儲存並上線」更新預約網站。':'目前內容與最後載入的設定相同。');
+  }
+  function questionAction(action,index){
+    if(qBusy||!qLoaded)return;
+    if(action==='edit'){openQuestionEditor(index);return;}
+    if(action==='delete'&&!window.confirm('從編輯清單移除「'+qItems[index].label+'」？發布後才會影響新的預約。'))return;
+    if(action==='delete')qItems.splice(index,1);
+    if(action==='toggle')qItems[index].enabled=!qItems[index].enabled;
+    const next=index+(action==='up'?-1:1);
+    if(['up','down'].includes(action)&&next>=0&&next<qItems.length)[qItems[index],qItems[next]]=[qItems[next],qItems[index]];
+    questionChanged();
+  }
+  function showQuestionFields(){
+    const type=$('qType').value;
+    $('qOptionsWrap').hidden=type!=='choice';$('qNumberWrap').hidden=type!=='number';$('qFollowWrap').hidden=type!=='yesno';
+  }
+  function openQuestionEditor(index,template={}){
+    if(qBusy||!qLoaded)return;
+    qEditIndex=index;
+    const q=qNormalize(index===null?{id:'q_'+Date.now().toString(36)+'_'+crypto.getRandomValues(new Uint32Array(1))[0].toString(36),type:'text',label:'',prompt:'',...template}:qItems[index]);
+    $('qEditorForm').dataset.newId=q.id;
+    text('qEditorTitle',index===null?'新增題目':'編輯題目');
+    for(const [id,key] of [['qLabel','label'],['qPrompt','prompt'],['qType','type'],['qScope','appliesTo'],['qUnit','unit'],['qMin','min'],['qMax','max'],['qFollow','followUp']])$(id).value=q[key]??'';
+    $('qOptions').value=q.options.join('\n');$('qRequired').checked=q.required;$('qEnabled').checked=q.enabled;
+    text('qEditorError','');showQuestionFields();$('qEditorDialog').showModal();$('qLabel').focus();
+  }
+  function applyQuestionEditor(event){
+    event.preventDefault();
+    const type=$('qType').value;
+    const q=qNormalize({...(qEditIndex===null?{}:qItems[qEditIndex]),id:$('qEditorForm').dataset.newId,
+      label:$('qLabel').value.trim(),prompt:$('qPrompt').value.trim(),type,appliesTo:$('qScope').value,
+      required:$('qRequired').checked,enabled:$('qEnabled').checked,
+      options:type==='choice'?$('qOptions').value.split('\n').map(x=>x.trim()).filter(Boolean):[],
+      unit:type==='number'?$('qUnit').value.trim():'',followUp:type==='yesno'?$('qFollow').value.trim():'',
+      min:type==='number'&&$('qMin').value!==''?Number($('qMin').value):null,
+      max:type==='number'&&$('qMax').value!==''?Number($('qMax').value):null});
+    let error='';
+    if(!q.label||!q.prompt)error='請填寫題目名稱及問句。';
+    else if(!Q_TYPES[type])error='請選擇有效題型。';
+    else if(qItems.some((other,i)=>i!==qEditIndex&&other.label===q.label))error='已有同名題目，請使用其他名稱。';
+    else if(type==='choice'&&(q.options.length<2||q.options.length>50||new Set(q.options).size!==q.options.length||q.options.some(o=>o.length>150)))error='請填寫 2 至 50 個不重複的選項，每項最多 150 字。';
+    else if(q.min!==null&&q.max!==null&&q.min>q.max)error='最小值不可大於最大值。';
+    else if(qEditIndex===null&&qItems.length>=100)error='題目最多 100 題。';
+    if(error){text('qEditorError',error);return;}
+    if(qEditIndex===null)qItems.push(q);else qItems[qEditIndex]=q;
+    $('qEditorDialog').close();questionChanged();
+  }
+  function openQuestionAuth(action){
+    if(qBusy||clinic!=='shanlin'||(action==='save'&&(!qDirty()||qUncertain)))return;
+    if(action==='load'&&qDirty()&&!window.confirm('重新讀取會以目前上線題目取代編輯清單。請先另行保留新增或修改的內容，確定重新讀取？'))return;
+    qAuthAction=action;$('qPassword').value='';
+    text('qAuthHint',action==='save'?'驗證後會發布目前編輯的題目，影響新的老人健檢與自費預約流程。':'驗證後讀取目前上線的題目，不會修改設定。');
+    $('qAuthDialog').showModal();$('qPassword').focus();
+  }
+  async function submitQuestionAuth(event){
+    event.preventDefault();if(qBusy)return;
+    let password=$('qPassword').value;$('qPassword').value='';$('qAuthDialog').close();
+    if(!password)return;
+    const action=qAuthAction,turn=qGeneration;
+    qBusy=true;renderQuestionAdmin();qStatus(action==='save'?'正在發布並讀回核對…':'正在載入題目…');
+    try{
+      const data=await request('/admin/shanlin/questions/'+action,{method:'POST',body:action==='save'?{password,questions:qClone(qItems),revision:qRevision}:{password}});
+      if(turn!==qGeneration||clinic!=='shanlin'||screen!=='adminView')return;
+      if(data.clinicId!=='shanlin'||!Array.isArray(data.questions)||!data.revision)throw new Error('題目來源或格式不正確，請重新載入確認。');
+      qItems=data.questions.map(qNormalize);qSaved=qClone(qItems);qRevision=data.revision;qLoaded=true;qUncertain=false;
+      qStatus(action==='save'?'已發布並讀回核對。新的預約流程會使用這份設定。':`已載入 ${qItems.length} 題；修改後請按「儲存並上線」。`);
+    }catch(err){
+      if(turn!==qGeneration)return;
+      if(action==='save'&&err.status!==403&&err.status!==422)qUncertain=true;
+      qStatus(err.message,true);
+    }finally{password='';if(turn===qGeneration){qBusy=false;renderQuestionAdmin();}}
+  }
+  // QUESTION-LOGIN-SNAPSHOT-V2: no password prompt for viewing questions.
+  async function loadQuestionSnapshot(){
+    if(qBusy||clinic!=='shanlin')return;
+    const turn=qGeneration;qBusy=true;renderQuestionAdmin();qStatus('正在顯示本次登入載入的題目…');
+    try{
+      const data=await request('/admin/shanlin/questions/load',{method:'POST',body:{}});
+      if(turn!==qGeneration||clinic!=='shanlin'||screen!=='adminView')return;
+      if(data.clinicId!=='shanlin'||!Array.isArray(data.questions)||!data.revision)throw new Error('題目來源或格式不正確，請重新登入更新。');
+      qItems=data.questions.map(qNormalize);qSaved=qClone(qItems);qRevision=data.revision;qLoaded=true;qUncertain=false;
+      const time=data.loadedAt?new Date(data.loadedAt).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}):'本次登入';
+      qStatus(`已載入 ${qItems.length} 題（${time}）。若其他後台已修改題目，請重新登入更新。`);
+    }catch(err){if(turn===qGeneration)qStatus(err.message,true);}
+    finally{if(turn===qGeneration){qBusy=false;renderQuestionAdmin();}}
+  }
+  function bindQuestionAdmin(){
+    $('qLoad').onclick=()=>openQuestionAuth('load');$('qPublish').onclick=()=>openQuestionAuth('save');
+    $('qAdd').onclick=()=>openQuestionEditor(null);
+    $('qUndo').onclick=()=>{if(qDirty()&&window.confirm('放棄尚未發布的題目修改？')){qItems=qClone(qSaved);questionChanged();}};
+    $('qPreviewMode').onchange=questionPreview;
+    $('qAuthForm').onsubmit=submitQuestionAuth;$('qAuthCancel').onclick=()=>$('qAuthDialog').close();
+    $('qAuthDialog').addEventListener('close',()=>{$('qPassword').value='';});
+    $('qEditorForm').onsubmit=applyQuestionEditor;$('qType').onchange=showQuestionFields;$('qEditorCancel').onclick=()=>$('qEditorDialog').close();
+    renderQuestionAdmin();
+  }
+
   function bind(){
+    bindQuestionAdmin();
     $('shanlinHomeLink').addEventListener('click',event=>{if(!confirmDiscardUnsavedClinicChanges())event.preventDefault();});
     document.querySelectorAll('[data-select-clinic]').forEach(btn=>btn.addEventListener('click',withUnsavedGuard(()=>pickClinic(btn.dataset.selectClinic))));
     $('clinicEntryForm').addEventListener('submit', event => {

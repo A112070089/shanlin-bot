@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>頤典｜診所管理後台 v5</title>
-  <link rel="stylesheet" href="/pilot/assets/pilot.css?v=8">
-  <script src="/pilot/assets/pilot.js?v=10" defer></script>
+  <link rel="stylesheet" href="/pilot/assets/pilot.css?v=questions-save-fix-v1">
+  <script src="/pilot/assets/pilot.js?v=questions-save-fix-v1" defer></script>
 </head>
 <body>
 
@@ -161,6 +161,7 @@
       <button type="button" data-admin-pane="staff">科別與醫師</button>
       <button type="button" data-admin-pane="catalog">自費健檢目錄</button>
       <button type="button" data-admin-pane="appointments">預約管理</button>
+      <button type="button" data-admin-pane="questions" id="qAdminTab" hidden>問診題目設定</button>
     </nav>
     <div id="overviewPane" class="admin-pane">
       <div class="metric-row"><div><small>已設定科別</small><strong id="metricDepartments">0</strong></div><div><small>草稿項目</small><strong id="metricDraft">0</strong></div><div><small>已發布於公版</small><strong id="metricPublished">0</strong></div><div id="metricOriginalWrap" hidden><small>山林原站項目（唯讀）</small><strong id="metricOriginal">—</strong></div></div>
@@ -227,12 +228,40 @@
       </div>
       <div class="form-footer"><button id="saveStaffBtn" type="button" class="primary-button">儲存科別與醫師</button><span id="staffStatus" role="status"></span></div>
     </section>
+    <section class="panel admin-pane" id="questionsPane" hidden>
+      <div class="panel-head"><div><div class="eyebrow">BOOKING QUESTIONS</div><h2>問診題目設定</h2><p>基本資料問完後，依順序詢問以下題目。儲存並上線後，新的預約流程會使用更新的設定。</p></div></div>
+      <p class="source-note">沿用山林現有預約題目。登入時自動載入題目，點選單即可顯示。發布時才驗證原山林管理密碼，密碼不會保存。</p>
+      <div class="q-toolbar"><button type="button" id="qLoad" class="outline-button" hidden aria-hidden="true" tabindex="-1">重新登入更新題目</button><button type="button" id="qAdd" class="primary-button" disabled>新增題目</button><button type="button" id="qUndo" class="outline-button" disabled>復原未發布修改</button><button type="button" id="qPublish" class="primary-button" disabled>儲存並上線</button></div>
+      <p id="qStatus" role="status" aria-live="polite">點選「問診題目設定」後，會自動顯示本次登入載入的題目。</p>
+      <div class="q-layout"><div class="q-main">
+        <h3>系統固定題目（不可修改）</h3><div class="q-fixed"><span>健檢方案</span><span>姓名</span><span>身分證字號</span><span>手機號碼</span><span>出生年月日</span></div>
+        <h3>診所自訂題目</h3><div id="qList" class="q-list"></div>
+        <h3>常用題目範本</h3><div id="qTemplates" class="q-toolbar"></div>
+      </div><aside class="q-preview"><div class="q-preview-head"><h3>民眾會看到的對話</h3><label>預覽流程<select id="qPreviewMode"><option value="elderly">老人健檢</option><option value="self_pay">自費健檢</option></select></label></div><div id="qPreview" aria-label="問診對話預覽"></div><p class="small-note">以下為示範對話，依目前編輯內容即時更新；不會建立預約。</p></aside></div>
+    </section>
+
     <section class="panel admin-pane" id="appointmentsPane" hidden>
       <div class="panel-head"><div><h2>預約管理</h2><p>此處提供診所預約管理服務，實際功能依各診所目前的服務狀態顯示。</p></div></div>
       <div id="appointmentIntegration" class="status-panel" role="status"></div>
       <div class="form-footer"><a href="http://127.0.0.1:5500/admin.html" target="_blank" rel="noopener noreferrer" class="primary-button" id="openLegacyAdmin" hidden>開啟山林預約管理系統</a><button type="button" id="refreshIntegrationBtn" class="outline-button">重新整理</button></div>
     </section>
   </section>
+  <dialog id="qAuthDialog" class="q-dialog" aria-labelledby="qAuthTitle">
+    <form id="qAuthForm"><h2 id="qAuthTitle">驗證山林管理密碼</h2><p id="qAuthHint"></p><label>原山林管理密碼<input id="qPassword" type="password" autocomplete="current-password" maxlength="256" required></label><div class="q-toolbar"><button type="submit" class="primary-button" id="qAuthSubmit">驗證並繼續</button><button type="button" class="outline-button" id="qAuthCancel">取消</button></div></form>
+  </dialog>
+  <dialog id="qEditorDialog" class="q-dialog q-editor-dialog" aria-labelledby="qEditorTitle">
+    <form id="qEditorForm"><h2 id="qEditorTitle">編輯題目</h2>
+      <label>題目名稱<input id="qLabel" maxlength="100" required></label>
+      <label>AI 要怎麼問<textarea id="qPrompt" maxlength="2000" required rows="3"></textarea></label>
+      <div class="two-inputs"><label>題型<select id="qType"><option value="text">簡短文字</option><option value="number">數字</option><option value="choice">單選題</option><option value="yesno">有／沒有</option><option value="bmi">身高體重／BMI</option></select></label><label>適用流程<select id="qScope"><option value="all">全部流程</option><option value="elderly">只問老人健檢</option><option value="self_pay">只問自費健檢</option></select></label></div>
+      <label id="qOptionsWrap" hidden>單選選項（每行一項，至少兩項）<textarea id="qOptions" rows="4"></textarea></label>
+      <div id="qNumberWrap" hidden><label>單位<input id="qUnit" maxlength="40"></label><div class="two-inputs"><label>最小值（選填）<input id="qMin" type="number" step="any" min="-1000000000" max="1000000000"></label><label>最大值（選填）<input id="qMax" type="number" step="any" min="-1000000000" max="1000000000"></label></div></div>
+      <label id="qFollowWrap" hidden>回答「有」時追問（選填）<textarea id="qFollow" maxlength="2000" rows="2"></textarea></label>
+      <div class="q-checkboxes"><label><input id="qRequired" type="checkbox">必答</label><label><input id="qEnabled" type="checkbox">啟用此題</label></div>
+      <p id="qEditorError" class="q-error" role="alert"></p><div class="q-toolbar"><button type="submit" class="primary-button">套用到編輯清單</button><button type="button" class="outline-button" id="qEditorCancel">取消</button></div><p class="small-note">套用後，請再按「儲存並上線」才會更新預約網站。</p>
+    </form>
+  </dialog>
+
   <div id="notification" class="notification" role="status" aria-live="polite" hidden></div>
 </main>
 <footer class="foot">頤典 DOUBTS · 科技，讓醫療更有溫度 · 雙診所公版試行 · 僅供展示</footer>

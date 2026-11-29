@@ -202,3 +202,31 @@ html body .site-header .head-actions #shanlinHomeLink:focus-visible{
 html body .site-header .head-actions #shanlinHomeLink:active{box-shadow:inset 0 2px 3px rgba(0,0,0,.22)}
 @media(max-width:620px){html body .site-header .head-actions #shanlinHomeLink{margin-left:0;padding:12px 16px}}
 @media(prefers-reduced-motion:reduce){html body .site-header .head-actions #shanlinHomeLink{transition:none}}
+
+/* SHANLIN-QUESTION-ADMIN-V1: extend the existing clinic console palette. */
+#questionsPane .q-toolbar,.q-dialog .q-toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:16px 0}
+#questionsPane .q-toolbar button,.q-dialog button{min-height:48px;white-space:normal;overflow-wrap:anywhere}
+.q-layout{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(280px,1fr);gap:24px;align-items:start}
+.q-main,.q-preview,.q-card,.q-card-copy{min-width:0;overflow-wrap:anywhere}
+.q-fixed{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:24px}.q-fixed span{padding:10px 14px;border:1px dashed var(--border);border-radius:10px;background:#eaf2f5;color:#456575}
+.q-list{display:grid;gap:14px}.q-card{padding:20px;border:1px solid var(--border);border-radius:16px;background:#fff}.q-card.q-disabled{background:#f5f7f8}
+.q-card-head{display:flex;gap:14px;align-items:flex-start;justify-content:space-between}.q-card h4{margin:0 0 8px;font-size:22px;color:var(--ink)}.q-card p{margin:8px 0}.q-card .q-meta{font-size:16px;color:#49687a}.q-card-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.q-card-actions button{min-height:48px;padding:8px 14px}.q-card-actions .q-danger{color:#8b3535}
+.q-preview{border:1px solid var(--border);border-radius:16px;background:#e8f1f4;padding:18px}.q-preview h3{margin:0 0 12px}.q-preview select{width:100%}.q-preview-message{padding:16px;background:#fff;border:1px solid var(--border);border-radius:14px;margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere}.q-preview-message small{display:block;margin-bottom:8px;color:#49687a}.q-preview-options{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.q-preview-options span{padding:6px 10px;border:1px solid #8ba8ba;border-radius:14px;background:#f6fafc;font-size:16px}
+#qStatus{padding:12px 16px;background:#edf3f6;border-radius:12px;overflow-wrap:anywhere}#qStatus.q-error,.q-error{color:#8b3535}#qStatus.q-dirty{background:#fff4de;color:#78551e}
+.q-dialog{box-sizing:border-box;width:min(680px,calc(100vw - 28px));max-height:calc(100dvh - 32px);overflow:auto;border:1px solid var(--border);border-radius:20px;padding:26px;color:var(--ink);background:#fff}.q-dialog::backdrop{background:rgba(25,49,64,.46)}.q-dialog h2{font-size:26px;margin:0 0 14px}.q-dialog label{display:block;margin:14px 0;font-weight:600}.q-dialog input:not([type=checkbox]),.q-dialog textarea,.q-dialog select{box-sizing:border-box;width:100%;min-width:0;font:inherit;min-height:48px;padding:12px;border:1px solid #94b4c6;border-radius:10px;background:#fff;color:var(--ink)}.q-dialog textarea{resize:vertical}.q-dialog .two-inputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.q-checkboxes{display:flex;gap:24px;flex-wrap:wrap}.q-checkboxes label{display:flex;align-items:center;gap:10px;min-height:48px}.q-checkboxes input{width:24px;height:24px;accent-color:#355e73}.q-dialog button:focus-visible,#questionsPane button:focus-visible{outline:3px solid #355e73;outline-offset:3px}
+@media(max-width:1000px){.q-layout{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:620px){.q-card{padding:16px}.q-dialog{padding:18px}.q-dialog .two-inputs{grid-template-columns:1fr;gap:0}#questionsPane .q-toolbar>button{flex:1 1 140px}.q-card-actions button{flex:1 1 90px}.q-fixed span{flex:1 1 120px}}
+
+/* QUESTION-CHAT-PREVIEW-V3 */
+#questionsPane .q-preview{padding:0;overflow:hidden}
+#questionsPane .q-preview-head{padding:18px;background:#fff;border-bottom:1px solid var(--border)}
+#questionsPane .q-preview-head h3{font-size:20px}
+#qPreview.q-chat{display:flex;flex-direction:column;gap:12px;padding:18px;max-height:680px;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+#qPreview .q-chat-bubble{box-sizing:border-box;max-width:94%;padding:14px 16px;border:1px solid #c6dce7;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;font-size:18px;color:#1c3b4c}
+#qPreview .q-chat-ai{align-self:flex-start;background:#fff;border-radius:5px 18px 18px 18px}
+#qPreview .q-chat-user{align-self:flex-end;background:#8ba8ba;border-color:#8ba8ba;border-radius:18px 5px 18px 18px}
+#qPreview .q-chat-system{align-self:center;padding:4px;border:0;background:transparent;color:#59788b;font-size:15px;text-align:center}
+#qPreview .q-preview-options{margin-top:10px;white-space:normal}
+#questionsPane .q-preview>.small-note{padding:0 18px 15px;margin:0}
+@media(min-width:1001px){#questionsPane .q-preview{position:sticky;top:18px}}
+@media(max-width:620px){#qPreview.q-chat{max-height:65dvh;padding:14px}#qPreview .q-chat-bubble{max-width:96%}}
