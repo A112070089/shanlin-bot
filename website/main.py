@@ -1620,11 +1620,56 @@ def load_booking_questions() -> list[dict]:
     ]
 
 
+# SHANLIN-PUBLISHED-QUESTIONS-V1: same original service used by the question editor.
+def _load_shanlin_published_questions(mode):
+    from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
+    from urllib.parse import urlencode
+
+    class _QuestionsNoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    url = "https://shanlin-bot-production.up.railway.app/api/booking-questions?" + urlencode(
+        {"clinic": "shanlin", "mode": mode})
+    req = Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+    try:
+        with build_opener(ProxyHandler({}), _QuestionsNoRedirect()).open(req, timeout=10) as response:
+            raw = response.read(128 * 1024 + 1)
+        if len(raw) > 128 * 1024:
+            raise ValueError("response too large")
+        result = json.loads(raw.decode("utf-8"))
+        if (not isinstance(result, dict) or result.get("status") != "success"
+                or result.get("clinicId") != "shanlin"
+                or result.get("source") != "shanlin_admin_questions"
+                or not isinstance(result.get("questions"), list)
+                or len(result["questions"]) > 100
+                or any(not isinstance(q, dict) for q in result["questions"])):
+            raise ValueError("invalid question source")
+        questions = [q for q in result["questions"] if q.get("enabled", True)
+            and (not mode or q.get("appliesTo", "all") in ("all", mode))]
+        return {"status": "success", "clinicId": "shanlin",
+                "source": "shanlin_admin_questions", "questions": questions,
+                "updatedAt": result.get("updatedAt", "")}
+    except Exception:
+        raise HTTPException(status_code=503,
+            detail="無法取得山林已發布問診題目，請稍後重新載入；不會改用備用題目。") from None
+
+
 @app.get("/api/questions")
-def get_booking_questions(mode: str = ""):
+def get_booking_questions(mode: str = "", clinic: str = ""):
     """
     mode = elderly（老人健檢）/ self_pay（自費）/ 空白（全部）
     """
+    # Local Shanlin's shared-booking adapter forwards here with clinic=shanlin.
+    # The public Railway site also defaults to Shanlin when no query is present.
+    shanlin = clinic == "shanlin" or (not clinic and (
+        SHANLIN_LIVE or any(k.startswith("RAILWAY_") for k in os.environ)))
+    if shanlin:
+        if mode not in ("", "elderly", "self_pay"):
+            raise HTTPException(status_code=422, detail="問診流程不正確")
+        from fastapi.responses import JSONResponse
+        return JSONResponse(_load_shanlin_published_questions(mode),
+            headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"})
     questions = load_booking_questions()
 
     if mode in ("elderly", "self_pay"):

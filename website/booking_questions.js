@@ -246,7 +246,8 @@
   /* ---------------- 主引擎 ---------------- */
 
   const BQ = {
-    loaded: {},      // mode → Promise<questions[]>
+    loaded: {},      // retained for compatibility; completed lists are not cached
+    generation: 0,
     answers: [],     // [{id,label,value}]
     state: null,     // {list, index, onDone, followUp, partial, total}
     lastList: [],
@@ -255,20 +256,20 @@
       return bookingMode === "self_pay" ? "self_pay" : "elderly";
     },
 
+    // Refresh at the birthday boundary, even if the homepage prefetched questions.
     load(mode) {
-      if (!this.loaded[mode]) {
-        this.loaded[mode] = fetch(
-          `${QUESTIONS_API}?mode=${encodeURIComponent(mode)}`,
-          { cache: "no-store" }
-        )
-          .then(r => (r.ok ? r.json() : { questions: [] }))
-          .then(d => (Array.isArray(d.questions) ? d.questions : []))
-          .catch(() => []);
-      }
-      return this.loaded[mode];
+      return fetch(`${QUESTIONS_API}?mode=${encodeURIComponent(mode)}`,
+        { cache: "no-store" })
+        .then(r => { if (!r.ok) throw new Error('question source unavailable'); return r.json(); })
+        .then(d => {
+          if (!Array.isArray(d.questions)) throw new Error('invalid questions');
+          return d.questions;
+        })
+        .catch(() => null); // An outage is not an intentionally empty published list.
     },
 
     reset() {
+      this.generation += 1;
       this.loaded = {};
       this.answers = [];
       this.state = null;
@@ -302,7 +303,18 @@
 
     /* 回答完生日後呼叫；沒有題目就直接 onDone(prefix) */
     async start(mode, prefix, onDone) {
+      const turn = ++this.generation;
+      this.state = { list: [], index: 0, loading: true, mode, prefix, onDone };
+      try { currentStep = "custom"; } catch (e) { /* ignore */ }
       const list = await this.load(mode);
+      if (turn !== this.generation) return;
+      if (!Array.isArray(list)) {
+        this.state.loading = false;
+        this.state.loadingError = true;
+        addMsg("目前無法取得診所最新的問診題目。請按「重新載入題目」再試一次。", "ai");
+        showReplies(["重新載入題目"]);
+        return;
+      }
       this.lastList = list;
 
       if (!list.length) {
@@ -402,6 +414,7 @@
       }
 
       if (s.single || s.index === 0) {
+        this.generation += 1;
         this.state = null;
         clearReplies();
         return false;
@@ -427,6 +440,11 @@
     /* 處理使用者在自訂題目階段說的話；回傳 true 表示已處理 */
     handle(rawText) {
       const s = this.state;
+      if (s && s.loadingError) {
+        this.start(s.mode, s.prefix, s.onDone);
+        return true;
+      }
+      if (s && s.loading) return true;
       const q = this.current();
       if (!s || !q) return false;
 
