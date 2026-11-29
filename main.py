@@ -1123,6 +1123,140 @@ async def create_appointment_read_session(payload: dict):
 #  欄位順序對應範本：姓名、手機號碼、身分證字號、出生年月日(民國)、
 #  健檢方案(A/B/C)、葷素(葷/素)、預約日期、預約時段、來源、備註
 # ══════════════════════════════════════
+# SHANLIN-EXCEL-IMPORT-V1: bounded XLSX preview + insert-only atomic batch.
+def _excel_import_rows(payload):
+    import re as _re, zipfile as _zip
+    from datetime import date as _date, time as _time
+    if not isinstance(payload,dict) or set(payload)-{'file','filename','mode','previewDigest'}:
+        raise HTTPException(422,'匯入欄位不正確')
+    encoded=payload.get('file','')
+    if not isinstance(encoded,str) or not 1<=len(encoded)<=2800000:
+        raise HTTPException(422,'請選擇 2 MB 以內的 Excel 檔案')
+    if not str(payload.get('filename','')).lower().endswith('.xlsx'):
+        raise HTTPException(422,'請使用 .xlsx 檔案；舊版 .xls 請另存為 .xlsx')
+    try:
+        content=base64.b64decode(encoded,validate=True)
+        if len(content)>2*1024*1024:raise ValueError()
+        with _zip.ZipFile(io.BytesIO(content)) as z:
+            info=z.infolist()
+            if len(info)>500 or sum(i.file_size for i in info)>12*1024*1024:raise ValueError()
+            for i in info:
+                if i.filename.lower().endswith('.xml'):
+                    xml=z.read(i)
+                    if b'\x00' in xml or b'<!DOCTYPE' in xml.upper() or b'<!ENTITY' in xml.upper():raise ValueError()
+        wb=load_workbook(io.BytesIO(content),read_only=True,data_only=False,keep_links=False)
+    except Exception:
+        raise HTTPException(422,'無法讀取此 Excel，請使用範本另存為 .xlsx 後再試') from None
+    expected=['姓名','手機號碼','身分證字號','出生年月日(民國)','健檢方案(A/B/C)','葷素(葷/素)','預約日期(YYYY-MM-DD)','預約時段(HH:MM)','來源','備註']
+    records=[];issues=[];total=0
+    def text(cell):
+        v=cell.value
+        if v is None:return ''
+        if isinstance(v,bool):raise ValueError('欄位不可填 TRUE／FALSE')
+        if isinstance(v,float) and v.is_integer():v=int(v)
+        return str(v).strip()
+    try:
+        sheet=wb['預約資料'] if '預約資料' in wb.sheetnames else wb.worksheets[0]
+        # Do not trust the dimension attribute from external spreadsheet writers.
+        sheet.reset_dimensions()
+        rows=sheet.iter_rows(max_col=11)
+        header=next(rows,None)
+        if not header or [text(c).replace('（','(').replace('）',')') for c in header[:10]]!=expected:
+            raise HTTPException(422,'欄位名稱或順序與範本不同，請使用「下載 Excel 範本」')
+        for number,row in enumerate(rows,2):
+            if number>1001:raise HTTPException(422,'工作表超過 1000 列，請刪除多餘空白列或分批匯入')
+            if not any(c.value is not None and str(c.value).strip() for c in row):continue
+            total+=1
+            if total>200:raise HTTPException(422,'每次最多匯入 200 筆，請分批處理')
+            try:
+                if row[10].value is not None:raise ValueError('請勿在範本外增加欄位')
+                if any(c.data_type in ('f','e') for c in row[:10]):raise ValueError('請移除公式或錯誤值，改填實際資料')
+                name,phone,identifier,birth,plan,veg,day,slot,source,note=[text(c) for c in row[:10]]
+                if _re.fullmatch(r'9\d{8}',phone):phone='0'+phone
+                identifier=identifier.upper();plan=plan.upper();veg=veg or '葷';source=source or 'Excel匯入'
+                if not name or len(name)>100:raise ValueError('姓名必填，最多 100 字')
+                if not _re.fullmatch(r'09\d{8}',phone):raise ValueError('手機需為 09 開頭的 10 碼')
+                if identifier and not _re.fullmatch(r'[A-Z][12]\d{8}',identifier):raise ValueError('身分證需為 1 碼英文字及 9 碼數字')
+                if birth:
+                    if not _re.fullmatch(r'\d{5,7}',birth):raise ValueError('生日請填民國年月日，例如 500619')
+                    try:_date(int(birth[:-4])+1911,int(birth[-4:-2]),int(birth[-2:]))
+                    except ValueError:raise ValueError('民國生日不是有效日期') from None
+                if plan not in ('A','B','C'):raise ValueError('方案只能填 A、B 或 C')
+                if veg not in ('葷','素'):raise ValueError('葷素只能填「葷」或「素」')
+                if isinstance(row[6].value,(datetime,_date)):day=row[6].value.strftime('%Y-%m-%d')
+                if isinstance(row[7].value,(datetime,_time)):slot=row[7].value.strftime('%H:%M')
+                try:
+                    if _date.fromisoformat(day).isoformat()!=day:raise ValueError()
+                    if datetime.strptime(slot,'%H:%M').strftime('%H:%M')!=slot:raise ValueError()
+                except ValueError:raise ValueError('日期請填 YYYY-MM-DD，時段請填 HH:MM') from None
+                if len(source)>80 or len(note)>2000:raise ValueError('來源最多 80 字，備註最多 2000 字')
+                record=dict(name=name,phone=phone,idNumber=identifier,birth=birth,plan=plan,veg=veg,date=day,time=slot,source=source,note=note)
+                # Stable per-record key supports safe retry even when ID is optional.
+                record['_importKey']=identifier or 'IMPORT_'+hashlib.sha256(json.dumps(record,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:40]
+                records.append({'row':number,'record':record})
+            except ValueError as error:issues.append({'row':number,'reason':str(error)})
+    finally:wb.close()
+    if not total:raise HTTPException(422,'工作表沒有預約資料，請先填入資料')
+    return records,issues,total
+
+
+def _excel_import_plan(current,records,issues,total):
+    if current is None:current={}
+    if not isinstance(current,dict):raise HTTPException(503,'既有預約格式異常，未匯入')
+    ids={str(v.get('idNumber','')).strip().upper() for v in current.values() if isinstance(v,dict)}- {''}
+    identities={(str(v.get('name','')).strip(),str(v.get('phone','')).strip()) for v in current.values() if isinstance(v,dict)}
+    ready=[];skipped=list(issues)
+    keys=set(current)
+    for entry in records:
+        r=entry['record'];key=r['_importKey'];identity=(r['name'],r['phone'])
+        if key in keys or (r['idNumber'] and r['idNumber'] in ids) or identity in identities:
+            skipped.append({'row':entry['row'],'reason':'已有相同證號，或相同姓名與手機的預約；略過以保留原資料'})
+            continue
+        ready.append(entry);keys.add(key);identities.add(identity)
+        if r['idNumber']:ids.add(r['idNumber'])
+    digest=hashlib.sha256(json.dumps(ready,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+    return {'status':'success','total':total,'ready':len(ready),'skipped':len(skipped),'issues':sorted(skipped,key=lambda x:x['row']),
+            'rows':[dict(row=e['row'],**{k:v for k,v in e['record'].items() if not k.startswith('_')}) for e in ready],
+            'previewDigest':digest},ready
+
+
+@app.post('/api/admin/appointments/import-batch')
+def admin_import_batch(payload:dict,x_admin_password:Optional[str]=Header(None),x_doubts_read_token:Optional[str]=Header(None)):
+    mode=payload.get('mode')
+    if mode=='preview':check_appointment_reader(x_admin_password,x_doubts_read_token)
+    elif mode=='commit':check_admin(x_admin_password)
+    else:raise HTTPException(422,'匯入步驟不正確')
+    records,issues,total=_excel_import_rows(payload)
+    try:
+        reference=db.reference('appointments')
+        if mode=='preview':
+            report,_=_excel_import_plan(reference.get(),records,issues,total)
+            return JSONResponse(report,headers={'Cache-Control':'no-store, private'})
+        digest=payload.get('previewDigest','')
+        if not isinstance(digest,str) or len(digest)!=64:raise HTTPException(409,'請先檢查檔案，再確認匯入')
+        # Callback has no side effects: Firebase can retry it after concurrent writes.
+        stamp=datetime.now().isoformat()
+        def insert_only(current):
+            report,ready=_excel_import_plan(current,records,issues,total)
+            if not hmac.compare_digest(digest,report['previewDigest']):
+                raise HTTPException(409,'預約資料已變更，請重新檢查檔案後再匯入')
+            result=dict(current or {})
+            for entry in ready:
+                row={k:v for k,v in entry['record'].items() if not k.startswith('_')}
+                row['bookedAt']=stamp
+                result[entry['record']['_importKey']]=row
+            return result
+        saved=reference.transaction(insert_only) or {}
+        imported=sum(1 for key in {e['record']['_importKey'] for e in records}
+                     if isinstance(saved.get(key),dict) and saved[key].get('bookedAt')==stamp)
+        return JSONResponse({'status':'success','imported':imported,'skipped':total-imported,'total':total},headers={'Cache-Control':'no-store, private'})
+    except HTTPException:raise
+    except Exception:
+        raise HTTPException(503,'匯入結果尚未確認，請重新整理核對，勿直接重複操作') from None
+
+# END SHANLIN-EXCEL-IMPORT-V1
+
+
 @app.post("/api/admin/import")
 async def admin_import_excel(file: UploadFile = File(...), x_admin_password: Optional[str] = Header(None)):
     check_admin(x_admin_password)
