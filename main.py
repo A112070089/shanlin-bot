@@ -665,6 +665,7 @@ async def admin_list_appointments(x_admin_password: Optional[str] = Header(None)
                 "selfPayCount": sp.get("selfPayCount"),
                 "selfPayDate":  sp.get("selfPayDate"),
                 "selfPayTime":  sp.get("selfPayTime"),
+                "note":         sp.get("note", ""),
                 "extraAnswers": sp.get("extraAnswers"),
             }
             result.append(item)
@@ -737,12 +738,54 @@ class AdminUpdateRequest(BaseModel):
     veg:       Optional[str] = None
 
 
+# SHANLIN-SELFPAY-PERSONAL-V1: update only personal fields at the existing record key.
+def _admin_update_selfpay_personal(key, req):
+    import re
+    real_key = key[len(SELFPAY_KEY_PREFIX):]
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,150}', real_key):
+        raise HTTPException(422, '自費預約識別碼不正確')
+    values = req.dict(exclude_unset=True)
+    allowed = {'name', 'phone', 'birth', 'id_number', 'source', 'note'}
+    if not values or set(values) - allowed:
+        raise HTTPException(422, '自費預約僅可修改個人資料，不能修改檢查項目或日期時段')
+    limits = {'name':100, 'phone':15, 'birth':7, 'id_number':12, 'source':80, 'note':2000}
+    updates = {}
+    for field, value in values.items():
+        if not isinstance(value, str) or len(value) > limits[field]:
+            raise HTTPException(422, '個人資料格式或長度不正確')
+        value = value.strip()
+        if field == 'name' and not value:
+            raise HTTPException(422, '姓名不可空白')
+        if field == 'phone' and not re.fullmatch(r'09\d{8}', value):
+            raise HTTPException(422, '手機號碼請輸入 09 開頭的 10 碼數字')
+        if field == 'birth' and value and not re.fullmatch(r'\d{5,7}', value):
+            raise HTTPException(422, '生日請輸入民國年月日數字')
+        if field == 'id_number':
+            value = value.upper()
+            if value and not re.fullmatch(r'[A-Za-z0-9_-]{1,12}', value):
+                raise HTTPException(422, '身分證字號格式不正確')
+        updates['idNumber' if field == 'id_number' else field] = value
+    def update_personal(current):
+        if not isinstance(current, dict):
+            raise HTTPException(404, '這筆自費預約已不存在，請重新整理')
+        result = dict(current)
+        result.update(updates)
+        return result
+    try:
+        db.reference(f'self_pay_booking/{real_key}').transaction(update_personal)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, '自費資料更新結果尚未確認，請重新整理核對') from None
+    return {'status':'success'}
+
+
 @app.put("/api/admin/appointments/{key}")
 async def admin_update_appointment(key: str, req: AdminUpdateRequest, x_admin_password: Optional[str] = Header(None)):
     check_admin(x_admin_password)
 
     if key.startswith(SELFPAY_KEY_PREFIX):
-        raise HTTPException(status_code=400, detail="純自費紀錄目前不支援在後台編輯，請直接於 Firebase 修改")
+        return _admin_update_selfpay_personal(key, req)
 
     update_data = {}
     if req.name is not None: update_data["name"] = req.name
