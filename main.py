@@ -999,6 +999,42 @@ async def admin_get_questions(x_admin_password: Optional[str] = Header(None)):
     }
 
 
+# SHANLIN-PUBLISHED-QUESTIONS-V1: public question definitions only, never patient data.
+@app.get("/api/booking-questions")
+def public_booking_questions(mode: str = "", clinic: str = "shanlin"):
+    if clinic != "shanlin":
+        raise HTTPException(status_code=404, detail="此服務僅提供山林診所題目")
+    if mode not in ("", "elderly", "self_pay"):
+        raise HTTPException(status_code=422, detail="問診流程不正確")
+    try:
+        data = db.reference("booking_config/questions").get()
+        if data is None:
+            raise ValueError("missing published question configuration")
+        items = data.get("items", []) if isinstance(data, dict) else data
+        if isinstance(items, dict):
+            items = [items[k] for k in sorted(items, key=lambda x: int(x))]
+        if not isinstance(items, list) or any(not isinstance(q, dict) for q in items):
+            raise ValueError("invalid question list")
+        fields = ("id", "label", "prompt", "type", "options", "unit", "min", "max",
+                  "followUp", "required", "enabled", "appliesTo")
+        questions = []
+        for q in items:
+            if not q.get("enabled", True):
+                continue
+            if mode and q.get("appliesTo", "all") not in ("all", mode):
+                continue
+            questions.append({key: q[key] for key in fields if key in q})
+        return JSONResponse({"status": "success", "clinicId": "shanlin",
+            "source": "shanlin_admin_questions", "questions": questions,
+            "updatedAt": data.get("updatedAt", "") if isinstance(data, dict) else ""},
+            headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"})
+    except HTTPException:
+        raise
+    except Exception:
+        # Never substitute an old sample list when the actual source is unavailable.
+        raise HTTPException(status_code=503, detail="目前無法讀取已發布問診題目，請稍後重試") from None
+
+
 @app.put("/api/admin/questions")
 async def admin_save_questions(cfg: QuestionConfig, x_admin_password: Optional[str] = Header(None)):
     check_admin(x_admin_password)
