@@ -94,7 +94,7 @@ def create_router(client, detect_audio):
         return {'status':'success','version':7,'build':'7.1-assets','speech_ready':client is not None,'natural_voice_build':'7.3','catalogue_build':'7.4','selfpay_build':'7.5','voice_labels_build':'7.5.1','english_voice':'local-kokoro','local_voice_build':'7.6','english_asr_build':'7.6.6','plan_dialogue_build':'7.6.7'}
 
     @api.post('/transcribe')
-    async def transcribe(file: UploadFile = File(...), language: str = Form('zh')):
+    async def transcribe(file: UploadFile = File(...), language: str = Form('zh'), context: str = Form('')):
         if language not in ('zh', 'en'):
             return {'status':'error', 'message':'不支援的語音語言。'}
         if client is None:
@@ -107,6 +107,12 @@ def create_router(client, detect_audio):
         prompt = ('Transcribe exactly what the speaker says in English. This is a health-check booking. '
                   'Vocabulary: health check, screening, plan, plans, three plans, plan A, plan B, plan C, ' 'differences between plans, blood test, urine test, budget, appointment. ' 'Keep names, amounts and numbers exact. Transcribe only audible speech; do not invent speech during silence.' if language=='en'
                   else '這是台灣健檢預約對話，請逐字轉寫為繁體中文，保留金額數字；無聲音時不要編造內容。')
+        # ELDERLY-PLAN-SHORT-SPEECH-V1: fixed vocabulary, only on the elderly plan step.
+        if language == 'zh' and context == 'elderly_plan':
+            prompt += ('目前正在選擇老人健檢方案。常見回答：一、二、三、第一、第二、第三、'
+                       '第一方案、第二方案、第三方案。短音節可能是方案數字。'
+                       '也可能詢問方案內容、差別或要求介紹，請忠實保留問句；'
+                       '不要強制轉成方案選擇，不要補寫沒有聽到的內容。')
         try:
             result = await run_in_threadpool(lambda: client.audio.transcriptions.create(
                 model='whisper-large-v3', language=language,
