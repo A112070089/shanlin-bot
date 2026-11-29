@@ -151,10 +151,11 @@
     const booking =
       JSON.parse(sessionStorage.getItem("lastBooking") || "{}");
 
+    // ELDERLY-PLAN-DISPLAY-V1: success-page label only.
     const planNames = {
-      A: "A方案：腦肺方案",
-      B: "B方案：腹部方案",
-      C: "C方案：基本方案"
+      A: "第一方案：腦肺方案",
+      B: "第二方案：腹部方案",
+      C: "第三方案：基本方案"
     };
 
     document.getElementById("plan").textContent =

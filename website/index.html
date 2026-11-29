@@ -1393,7 +1393,7 @@ html:root body.doubts-home-v8 #chat-widget .quick-actions.doubts-first-question 
         <div class="elderly-plan-grid" aria-labelledby="elderlyPlansTitle">
           <article class="elderly-plan-card" aria-labelledby="elderlyPlanA">
             <div class="elderly-plan-header">
-              <span class="elderly-plan-code">A 方案</span>
+              <span class="elderly-plan-code">第一方案</span>
               <h3 id="elderlyPlanA">腦肺方案</h3>
             </div>
             <p class="elderly-plan-preview-label">主要項目</p>
@@ -1420,11 +1420,11 @@ html:root body.doubts-home-v8 #chat-widget .quick-actions.doubts-first-question 
                 <li>醫師諮詢</li>
               </ul>
             </details>
-            <a class="elderly-plan-action" href="./appointment.html?p=A">預約 A 方案</a>
+            <a class="elderly-plan-action" href="./appointment.html?p=A">預約第一方案</a>
           </article>
           <article class="elderly-plan-card" aria-labelledby="elderlyPlanB">
             <div class="elderly-plan-header">
-              <span class="elderly-plan-code">B 方案</span>
+              <span class="elderly-plan-code">第二方案</span>
               <h3 id="elderlyPlanB">腹部方案</h3>
             </div>
             <p class="elderly-plan-preview-label">主要項目</p>
@@ -1447,11 +1447,11 @@ html:root body.doubts-home-v8 #chat-widget .quick-actions.doubts-first-question 
                 <li>醫師諮詢</li>
               </ul>
             </details>
-            <a class="elderly-plan-action" href="./appointment.html?p=B">預約 B 方案</a>
+            <a class="elderly-plan-action" href="./appointment.html?p=B">預約第二方案</a>
           </article>
           <article class="elderly-plan-card" aria-labelledby="elderlyPlanC">
             <div class="elderly-plan-header">
-              <span class="elderly-plan-code">C 方案</span>
+              <span class="elderly-plan-code">第三方案</span>
               <h3 id="elderlyPlanC">骨密肌力方案</h3>
             </div>
             <p class="elderly-plan-preview-label">主要項目</p>
@@ -1479,7 +1479,7 @@ html:root body.doubts-home-v8 #chat-widget .quick-actions.doubts-first-question 
                 <li>醫師諮詢</li>
               </ul>
             </details>
-            <a class="elderly-plan-action" href="./appointment.html?p=C">預約 C 方案</a>
+            <a class="elderly-plan-action" href="./appointment.html?p=C">預約第三方案</a>
           </article>
         </div>
       </div>
@@ -2789,10 +2789,35 @@ requestAnimationFrame(() => {
       if (cmd === "上一步") goBack();
     }
 
+    // ELDERLY-PLAN-DISPLAY-V1: DOM text only; speech receives the original text.
+    function doubtsElderlyDisplayHTML(html) {
+      const names = {A:'第一方案', B:'第二方案', C:'第三方案'};
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      for (const el of template.content.querySelectorAll('.plan-letter')) {
+        const code = el.textContent.trim();
+        if (names[code]) el.textContent = names[code].replace('方案','');
+      }
+      const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.parentElement?.closest('script,style')) continue;
+        node.nodeValue = node.nodeValue
+          .replace(/[「『“"]([ABC])[」』”"]\s*方案/g, (_,code) => '「'+names[code]+'」')
+          .replace(/A\s*[、，,]\s*B\s*([、，,]|或)\s*C\s*(?:哪(?:一)?個)?\s*(?:三個)?方案/g,
+            (_,join) => '第一方案、第二方案'+(join==='或'?'或':'、')+'第三方案')
+          .replace(/方案([：:])\s*([ABC])(?=\s|$)/g, (_,colon,code) => '方案'+colon+names[code])
+          .replace(/([ABC])\s*方案/g, (_,code) => names[code])
+          .replace(/方案[（(]\s*[ABC]\s*[）)]/g, '方案')
+          .replace(/方案[（(]\s*[ABC]\s*[，,]\s*/g, '方案（');
+      }
+      return template.innerHTML;
+    }
+
     function addMsg(text, type) {
       updateBookingBackButton();
       const div = document.createElement('div');
-      div.className = `msg ${type}-msg`; div.innerHTML = text.replace(/\n/g, "<br>");
+      div.className = `msg ${type}-msg`; div.innerHTML = type === 'ai' ? doubtsElderlyDisplayHTML(text.replace(/\n/g, "<br>")) : text.replace(/\n/g, "<br>");
       chatBody.insertBefore(div, loadingStatus); chatBody.scrollTop = chatBody.scrollHeight;
       /* DOUBTS-IDSCAN-CHAT-CHOICES-V2 JS */
       chatBody.querySelectorAll('.doubts-idscan-choice-wrap').forEach(x => x.remove());

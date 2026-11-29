@@ -627,6 +627,10 @@ html body #header .navbar-brand span {
         "C方案 骨密肌力方案"
 
     };
+    // ELDERLY-PLAN-DISPLAY-V1: preserve planMap for all stored/API values.
+    const planDisplayMap = Object.fromEntries(Object.entries(planMap).map(([code,name]) =>
+      [code, String(name).replace(/^[ABC]\s*方案/, {A:'第一方案',B:'第二方案',C:'第三方案'}[code] || code)]));
+
 
 
     /* =========================================
@@ -1052,8 +1056,8 @@ html body #header .navbar-brand span {
 
             planDisplay.textContent =
               `您已選擇：${
-                planMap[currentPlan] ||
-                planMap.A
+                planDisplayMap[currentPlan] ||
+                planDisplayMap.A
               }`;
 
           }
