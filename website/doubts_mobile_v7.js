@@ -234,9 +234,13 @@ html body.dm-v7 .dm-toolbar .dm-controls button{min-height:48px!important;}
    return null;
  }
 
+ // ELDERLY-PLAN-END-PUNCTUATION-V1: keep punctuation inside a sentence intact.
+ function trimElderlyPlanPunctuation(text){
+   return String(text??'').trim().replace(/[\p{P}\s]+$/gu,'').trim();
+ }
  let originalInput='',canonicalValue='';
  async function canonicalInput(text,step=''){
-   const raw=String(text).trim();originalInput=raw;canonicalValue=raw;
+   const raw=step==='plan'?trimElderlyPlanPunctuation(text):String(text).trim();originalInput=raw;canonicalValue=raw;
    if(step==='name')return raw;
    if(step==='plan'){const choice=parsePlanChoiceV12(raw);if(choice){canonicalValue=choice;return choice;}}
    if(step==='plan'&&!/^(?:(?:i\s+)?(?:choose|select|want)(?:\s+plan)?\s+|plan\s+)?[abc][.!]?$/i.test(raw)&&!/^(?:[123]|one|two|three|yes|no|back|restart)$/i.test(raw)){canonicalValue=raw;return raw;}
@@ -581,7 +585,7 @@ html body.dm-v7 .dm-toolbar .dm-controls button{min-height:48px!important;}
  }
  // ELDERLY-PLAN-SHORT-SPEECH-V1: only correct exact short speech answers, never questions.
  function elderlyPlanSpeech(text){
-   const raw=String(text||'').trim();
+   const raw=trimElderlyPlanPunctuation(text);
    const token=raw.normalize('NFKC').replace(/[，。？！!?、,.\s]/g,'');
    const m=token.match(/^(?:第|地|弟)?([一壹衣依醫医1二貳贰兒儿耳2三參叁山3])(?:方案)?$/u);
    if(!m)return raw;
@@ -605,7 +609,7 @@ html body.dm-v7 .dm-toolbar .dm-controls button{min-height:48px!important;}
    if(recordState==='recording'){if(id===recordTarget&&recorder?.state==='recording'){recordState='processing';clearTimeout(recordTimer);status(tr('正在辨識，請稍候','Recognizing speech'));recorder.stop();updateLabels();}return;}
    if(recordState!=='idle')return;
    const draftField=document.getElementById(id==='selfpay-mic-btn'?'selfpay-chat-input':'chat-input'),draftBefore=draftField?.value;
-   stopAll();recordTarget=id;recordState='requesting';const turn=++recordTurn,lang=language;const planRecording=elderlyPlanRecording(id,lang);updateLabels();
+   stopAll();recordTarget=id;recordState='requesting';const turn=++recordTurn,lang=language;const planRecording=elderlyPlanRecording(id,lang);const planInputRecording=id==='chatMicBtn'&&typeof currentStep!=='undefined'&&currentStep==='plan';updateLabels();
    try{
      if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error('unsupported');
      const opened=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
@@ -632,16 +636,17 @@ html body.dm-v7 .dm-toolbar .dm-controls button{min-height:48px!important;}
          if(turn!==recordTurn)return;
          const rawTranscript=String(result.text||result.raw_text||'').trim();
          const question=lang==='en'?planQuestion(rawTranscript,typeof currentStep!=='undefined'?currentStep:''):null;
-         const planNow=planRecording&&elderlyPlanRecording(id,lang)&&language===lang;
-         if(planRecording&&!planNow){status('預約步驟已變更，請在目前步驟重新錄音',true);return;}
-         const text=planNow?elderlyPlanSpeech(rawTranscript):(question?.text||rawTranscript);
+         const planInputNow=planInputRecording&&typeof currentStep!=='undefined'&&currentStep==='plan'&&language===lang;
+         const planNow=planRecording&&planInputNow;
+         if(planInputRecording&&!planInputNow){status('預約步驟已變更，請在目前步驟重新錄音',true);return;}
+         const text=planNow?elderlyPlanSpeech(rawTranscript):planInputNow?trimElderlyPlanPunctuation(question?.text||rawTranscript):(question?.text||rawTranscript);
          if(!text||/^[嗯啊呃哦喔。.?!？！，、]+$/u.test(text))throw Error('empty');
          recordState='idle';updateLabels();
          if(!draftField)throw Error('missing_input');
          if(draftField.value!==draftBefore){status(tr('辨識已完成，但輸入內容已變更，未覆寫；請重新錄音或手動修改','The draft changed during recording. It was kept; please record again or edit it'),true);return;}
          draftField.value=text;draftField.dispatchEvent(new Event('input',{bubbles:true}));
          draftField.focus({preventScroll:true});
-         if(text!==rawTranscript){draftField.dataset.dmOriginalTranscript=rawTranscript;status(planNow?'已依方案選擇校正為「'+text+'」（原辨識：'+rawTranscript+'），請確認後按「傳送」':'Possible plan-related word corrected. Originally recognized: '+rawTranscript+'. Review the draft, then select Send');}else{delete draftField.dataset.dmOriginalTranscript;status(tr('已填入辨識文字，可修改後按「傳送」','Transcript filled in. Review or edit it, then select Send'));}
+         if(text!==rawTranscript){draftField.dataset.dmOriginalTranscript=rawTranscript;status(planInputNow?tr('已整理方案題的辨識文字，請確認後按「傳送」','Plan answer cleaned up. Review it, then select Send'):'Possible plan-related word corrected. Originally recognized: '+rawTranscript+'. Review the draft, then select Send');}else{delete draftField.dataset.dmOriginalTranscript;status(tr('已填入辨識文字，可修改後按「傳送」','Transcript filled in. Review or edit it, then select Send'));}
        }catch(_){if(turn===recordTurn)status(tr('沒有取得完整語音，請再按說話或改用文字輸入','Could not recognize the recording. Select Speak or type your answer'),true);}
        finally{if(turn===recordTurn){recorder=null;recordRequest=null;recordState='idle';updateLabels();}}
      };
