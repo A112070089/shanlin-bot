@@ -32,22 +32,24 @@ def _key(value):
         raise HTTPException(422,'預約識別碼不正確，請重新整理')
     return value
 
-def _payload(value,create=False):
+def _payload(value,create=False,personal_only=False):
     allowed={'name','phone','plan','date','time','source','birth','id_number','note','veg'}
+    if personal_only:allowed={'name','phone','birth','id_number','source','note'}
     if set(value)-allowed:raise HTTPException(422,'預約欄位不正確')
     limits={'name':100,'phone':15,'plan':1,'date':10,'time':5,'source':80,'birth':7,'id_number':12,'note':2000,'veg':1}
     p={}
     for key,val in value.items():
         if not isinstance(val,str) or len(val)>limits[key]:raise HTTPException(422,'預約欄位長度或格式不正確')
         p[key]=val.strip()
-    if not all(p.get(k) for k in ('name','phone','plan','date','time')):raise HTTPException(422,'請填寫姓名、手機、方案、日期及時段')
+    if not all(p.get(k) for k in (('name','phone') if personal_only else ('name','phone','plan','date','time'))):raise HTTPException(422,'請填寫姓名、手機、方案、日期及時段')
     if not re.fullmatch(r'09\d{8}',p['phone']):raise HTTPException(422,'手機號碼請輸入 09 開頭的 10 碼數字')
-    if p['plan'] not in ('A','B','C'):raise HTTPException(422,'健檢方案不正確')
-    try:
-        if date.fromisoformat(p['date']).isoformat()!=p['date']:raise ValueError()
-        if datetime.strptime(p['time'],'%H:%M').strftime('%H:%M')!=p['time']:raise ValueError()
-    except ValueError:raise HTTPException(422,'預約日期或時間格式不正確') from None
-    if p.get('veg','葷') not in ('葷','素'):raise HTTPException(422,'葷素選項不正確')
+    if not personal_only:
+        if p['plan'] not in ('A','B','C'):raise HTTPException(422,'健檢方案不正確')
+        try:
+            if date.fromisoformat(p['date']).isoformat()!=p['date']:raise ValueError()
+            if datetime.strptime(p['time'],'%H:%M').strftime('%H:%M')!=p['time']:raise ValueError()
+        except ValueError:raise HTTPException(422,'預約日期或時間格式不正確') from None
+        if p.get('veg','葷') not in ('葷','素'):raise HTTPException(422,'葷素選項不正確')
     if p.get('birth') and not re.fullmatch(r'\d{5,7}',p['birth']):raise HTTPException(422,'生日請輸入民國年月日數字')
     if 'id_number' in p:p['id_number']=p['id_number'].upper()
     if create and not p.get('id_number'):raise HTTPException(422,'手動新增請填寫身分證字號，以避免覆寫既有資料')
@@ -92,10 +94,15 @@ def act(backend,request,body,sess):
         if body.action=='delete':
             result=_upstream(backend,'DELETE',body.key,password)
         else:
-            payload=_payload(body.payload,body.action=='create')
-            if body.action=='update' and (body.key.startswith('SELFPAY::') or current.get('_pureSelfPay') or current.get('plan') not in ('A','B','C')):
+            personal_only=body.action=='update' and (body.key.startswith('SELFPAY::') or current.get('_pureSelfPay') or str(current.get('plan','')).upper()=='SELF_PAY')
+            payload=_payload(body.payload,body.action=='create',personal_only=personal_only)
+            if body.action=='update' and not personal_only and current.get('plan') not in ('A','B','C'):
                 raise HTTPException(422,'此類紀錄原系統尚未支援修改')
             identifier=payload.get('id_number','')
+            if personal_only and any(r.get('_key')!=body.key and (
+                (payload.get('phone') and payload['phone']!=str(current.get('phone','')).strip() and str(r.get('phone','')).strip()==payload['phone']) or
+                (identifier and identifier!=str(current.get('idNumber','')).upper() and str(r.get('idNumber','')).upper()==identifier)) for r in rows):
+                raise HTTPException(409,'此手機或證號已有其他預約，請先核對資料，避免合併到其他紀錄')
             if identifier and any(r.get('_key')!=body.key and not r.get('_pureSelfPay') and
                 (r.get('_key')==identifier or str(r.get('idNumber','')).upper()==identifier) for r in rows):
                 raise HTTPException(409,'這個身分證字號已有健檢預約，請使用修改功能')
@@ -121,7 +128,7 @@ def appointment_frame(source):
     source=_once(source,'<td>${selfPayCell}</td>','<td>${selfPayCell}</td>\n      <td class="answer-col">${renderAnswers(a.extraAnswers)}</td>')
     start=source.index('    const editBtn = (LIVE_READ_ONLY')
     end=source.index('\n\n    tr.innerHTML',start)
-    source=source[:start]+'''    const editBtn = !isPure && !isInactive && knownPlan
+    source=source[:start]+'''    const editBtn = !isInactive && (knownPlan || isPure || isSelfPayPlan)
       ? '<button class="icon-btn stage-edit" type="button">修改</button>' : '';
     const deleteBtn = '<button class="icon-btn danger stage-cancel" type="button">刪除</button>';'''+source[end:]
     # Enable these three operations only. Clinic configuration/import stay read-only.
@@ -155,6 +162,12 @@ def appointment_frame(source):
         source=source[:end]+markup+source[end:]
     source=source.replace("function closeFormModal() { document.getElementById('formModal').classList.remove('open'); }", "function closeFormModal() { if(appointmentBusy)return; document.getElementById('fAdminPassword').value='';document.getElementById('formModal').classList.remove('open'); }")
     source=source.replace("function closeDeleteModal() { document.getElementById('deleteModal').classList.remove('open'); deleteKey = null; }", "function closeDeleteModal() { if(appointmentBusy)return;document.getElementById('deleteAdminPassword').value='';document.getElementById('deleteModal').classList.remove('open');deleteKey=null; }")
+    # SHANLIN-SELFPAY-PERSONAL-V1
+    source=_once(source,'<div class="modal-title" id="formModalTitle">新增預約</div>',
+        '<div class="modal-title" id="formModalTitle">新增預約</div>')
+    start=source.index('<div class="modal-ov" id="formModal">')
+    at=source.index('<div class="modal-body">',start)+len('<div class="modal-body">')
+    source=source[:at]+'<section id="selfpayPersonalSummary" class="selfpay-personal-summary" hidden><div class="selfpay-summary-head"><strong>原預約內容</strong><span>唯讀</span></div><div id="selfpayPersonalItems"></div><p id="selfpayPersonalSlot"></p></section>'+source[at:]
     source=_once(source,'</style>',FRAME_STYLE+'\n</style>')
     source=_once(source,'</script>',FRAME_SCRIPT+'\n</script>')
     return source
@@ -166,6 +179,16 @@ FRAME_STYLE='''
 .unified-embedded .modal-ov{padding:18px;box-sizing:border-box}
 .unified-embedded .modal-box{width:min(100%,640px);max-width:640px}
 .row-actions{white-space:nowrap}
+/* SHANLIN-SELFPAY-PERSONAL-V1: visible on desktop without hover. */
+html body #apptTable tbody tr .row-actions .icon-btn{opacity:1!important;visibility:visible!important}
+#formModal .form-row[hidden],#formModal .form-field[hidden],.selfpay-personal-summary[hidden]{display:none!important}
+.selfpay-personal-summary{background:#f1f5f7;border:1px solid #d5e1e8;border-radius:10px;padding:16px 18px;margin-bottom:22px;overflow-wrap:anywhere}
+.selfpay-summary-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
+.selfpay-summary-head span{font-size:13px;background:#e1e9ee;border-radius:20px;padding:3px 10px}
+#selfpayPersonalItems{display:flex;gap:8px;flex-wrap:wrap}
+#selfpayPersonalItems span{background:white;border:1px solid #cbdde6;padding:5px 10px;border-radius:6px;max-width:100%}
+#selfpayPersonalSlot{margin:10px 0 0;color:#526f81;font-size:14px}
+
 '''
 FRAME_SCRIPT=r'''
 // SHANLIN-APPOINTMENT-ADMIN-V1: all writes use existing session/CSRF + transient password.
@@ -218,7 +241,10 @@ async function submitForm(){
   if(appointmentBusy)return;
   const payload={};
   for(const [key,id] of Object.entries({name:'fName',phone:'fPhone',birth:'fBirth',id_number:'fIdNumber',plan:'fPlan',veg:'fVeg',date:'fDate',time:'fTime',source:'fSource',note:'fNote'}))payload[key]=document.getElementById(id).value.trim();
-  if(!payload.name||!/^09\d{8}$/.test(payload.phone)||!payload.date||!payload.time){showToast('請填寫姓名、09 開頭的 10 碼手機、日期與時段',true);return;}
+  const current=editingKey?allAppts.find(a=>a._key===editingKey):null;
+  const personalOnly=current&&isSelfpayPersonal(current);
+  if(personalOnly)for(const field of ['plan','veg','date','time'])delete payload[field];
+  if(!payload.name||!/^09\d{8}$/.test(payload.phone)||(!personalOnly&&(!payload.date||!payload.time))){showToast('請填寫姓名、09 開頭的 10 碼手機、日期與時段',true);return;}
   if(!editingKey&&!payload.id_number){showToast('手動新增請填寫身分證字號',true);return;}
   return writeAppointment(editingKey?'update':'create',editingKey,payload,'fAdminPassword','formModal');
 }
@@ -226,4 +252,24 @@ async function confirmDelete(){
   if(!deleteKey||appointmentBusy)return;
   return writeAppointment('delete',deleteKey,{},'deleteAdminPassword','deleteModal');
 }
+// SHANLIN-SELFPAY-PERSONAL-V1
+function isSelfpayPersonal(row){return !!row&&(row._pureSelfPay===true||String(row._key||'').startsWith('SELFPAY::')||String(row.plan||'').toUpperCase()==='SELF_PAY');}
+function selfpayPersonalFields(row){
+  const personal=isSelfpayPersonal(row);
+  for(const id of ['fPlan','fVeg','fDate','fTime'])document.getElementById(id).closest('.form-field').hidden=personal;
+  for(const id of ['fPlan','fDate'])document.getElementById(id).closest('.form-row').hidden=personal;
+  document.getElementById('selfpayPersonalSummary').hidden=!personal;
+  if(personal){
+    document.getElementById('formModalTitle').textContent='修改自費預約資料';
+    const items=Array.isArray(row.selfPayItems)?row.selfPayItems:[];
+    document.getElementById('selfpayPersonalItems').innerHTML=items.length?items.map(t=>'<span>'+esc(t)+'</span>').join(''):'未提供檢查項目';
+    document.getElementById('selfpayPersonalSlot').textContent='預約日期／時段：'+[row.selfPayDate||row.date,row.selfPayTime||row.time].filter(Boolean).join(' ');
+    if(!row.selfPayDate&&!row.date)document.getElementById('selfpayPersonalSlot').textContent='預約日期／時段：未提供';
+  }
+}
+const originalOpenEditPersonal=openEditModal;
+openEditModal=function(row){originalOpenEditPersonal(row);selfpayPersonalFields(row);};
+const originalOpenCreatePersonal=openCreateModal;
+openCreateModal=function(){originalOpenCreatePersonal();selfpayPersonalFields(null);};
+
 '''
