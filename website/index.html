@@ -5730,7 +5730,7 @@ window.ClinicDialogueFaqV10 = {
       let out=String(text||"");
       if(type==="ai") {
         out=out.replace(/11\/2、11\/4\s*或\s*11\/9/g,datesText());
-        out=out.replace(/8點、9點\s*或\s*10點/g,timesText());
+        // TIME-PROMPT-DYNAMIC-V1: elderlyTimeChoices already formats configured times; do not replace a partial time list.
       }
       return oldAdd.call(this,out,type);
     };
