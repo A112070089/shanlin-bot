@@ -5905,17 +5905,21 @@ window.ClinicDialogueFaqV10 = {
 <script defer src="./doubts_mobile_v7.js?v=7"></script>
   <script defer src="./eligibility-navigation.js?v=1"></script>
 
-<script data-home-top-fix="v1">
+<script data-home-top-fix="v2">
+// HOME-SMOOTH-TOP-V2: handle this link before delegated navigation handlers.
 (function(){
-  document.addEventListener('click',function(event){
+  window.addEventListener('click',function(event){
     const link=event.target.closest?.('#bsb-tpl-navbar a[href="#doubtsHomeTop"]');
     if(!link || event.button!==0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
     event.preventDefault();
-    const top=()=>window.scrollTo({top:0,left:0,behavior:'instant'});
+    event.stopImmediatePropagation();
+    const top=()=>window.scrollTo({top:0,left:0,behavior:'smooth'});
     const menu=link.closest('.offcanvas');
-    if(menu?.classList.contains('show'))menu.addEventListener('hidden.bs.offcanvas',top,{once:true});
-    top();
-  });
+    if(menu?.classList.contains('show') && window.bootstrap?.Offcanvas){
+      menu.addEventListener('hidden.bs.offcanvas',top,{once:true});
+      window.bootstrap.Offcanvas.getOrCreateInstance(menu).hide();
+    }else top();
+  },true);
 })();
 </script>
 </body>
