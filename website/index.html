@@ -1191,7 +1191,7 @@ html:root body.doubts-home-v8 #chat-widget .quick-actions.doubts-first-question 
           </div>
           <div class="offcanvas-body">
             <ul id="bsb-tpl-navbar" class="navbar-nav justify-content-end flex-grow-1">
-              <li class="nav-item"><a class="nav-link active" href="#doubtsHomeTop" aria-current="page"
+              <li class="nav-item"><a class="nav-link active" href="#doubtsHomeTop" data-doubts-home-top="true" aria-current="page"
                   data-bs-dismiss="offcanvas" data-bs-target="#offcanvasNavbar">首頁</a></li>
               <li class="nav-item"><a class="nav-link" href="appointment.html" data-bs-dismiss="offcanvas"
                   data-bs-target="#offcanvasNavbar">預約健檢</a></li>
@@ -5905,11 +5905,11 @@ window.ClinicDialogueFaqV10 = {
 <script defer src="./doubts_mobile_v7.js?v=7"></script>
   <script defer src="./eligibility-navigation.js?v=1"></script>
 
-<script data-home-top-fix="v2">
-// HOME-SMOOTH-TOP-V2: handle this link before delegated navigation handlers.
+<script data-home-top-fix="v3">
+// HOME-SMOOTH-TOP-V3: keep identity after eligibility-navigation.js rewrites the href.
 (function(){
   window.addEventListener('click',function(event){
-    const link=event.target.closest?.('#bsb-tpl-navbar a[href="#doubtsHomeTop"]');
+    const link=event.target.closest?.('#bsb-tpl-navbar a[data-doubts-home-top="true"]');
     if(!link || event.button!==0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
     event.preventDefault();
     event.stopImmediatePropagation();
