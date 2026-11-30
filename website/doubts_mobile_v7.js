@@ -294,6 +294,21 @@ html body.dm-v7 .dm-toolbar .dm-controls button{min-height:48px!important;}
      speechTimer=setTimeout(()=>{if(turn!==speechTurn)return settle(false);speechSynthesis.resume();speechSynthesis.speak(item);},160);
    });
  }
+ // BOOKING-OPTIONS-SPEECH-V1: narrate live choices without medical asides.
+ function bookingOptionSpeech(value){
+   const text=String(value||'').normalize('NFKC');
+   if(!/預約|可選|時段/.test(text))return text;
+   const date='\\d{1,2}\\s*/\\s*\\d{1,2}';
+   const time='(?:(?:上午|下午|中午|晚上|早上|凌晨)?\\s*\\d{1,2}\\s*(?:[:：]\\s*\\d{2}|點(?:半|\\s*\\d{1,2}\\s*分)?))';
+   const list=token=>new RegExp('^'+token+'(?:\\s*(?:、|或|，|,|和|及)\\s*'+token+')*$');
+   return text.replace(/\(([^()]*)\)/g,(all,inner)=>{
+     const item=inner.trim();
+     if(list(date).test(item))return '，'+item.replace(/(\d{1,2})\s*\/\s*(\d{1,2})/g,(_,m,d)=>Number(m)+'月'+Number(d)+'日')+'，';
+     if(list(time).test(item))return '，'+item.replace(/(\d{1,2})\s*[:：]\s*(\d{2})/g,(_,h,m)=>Number(h)+'點'+(Number(m)===0?'':Number(m)===30?'半':Number(m)+'分'))+'，';
+     return all;
+   });
+ }
+
  // DOUBTS-PLAIN-SPEECH-V2
  function plainChineseSpeech(value){
    let s=String(value||'').normalize('NFKC');
@@ -512,7 +527,7 @@ html body.dm-v7 .dm-toolbar .dm-controls button{min-height:48px!important;}
  }
 
  async function speak(content,context=null,brief=false){
-   const text=withoutSpeechEmoji(plain(content));if(!text.trim()||isSpeechPlaceholder(text))return false;
+   const text=bookingOptionSpeech(withoutSpeechEmoji(plain(content)));if(!text.trim()||isSpeechPlaceholder(text))return false;
    stopAll();last=text;lastContext=context;const turn=speechTurn,lang=language;pendingSpeech=text;
    status(tr('正在準備朗讀','Preparing speech'));
    try{

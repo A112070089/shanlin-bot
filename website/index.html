@@ -1168,6 +1168,7 @@ html:root body.doubts-home-v8 #chat-widget .quick-actions.doubts-first-question 
 </head>
 
 <body class="doubts-home-v8" data-bs-spy="scroll" data-bs-target="#bsb-tpl-navbar" data-bs-smooth-scroll="true" tabindex="0">
+  <div id="doubtsHomeTop" aria-hidden="true"></div>
   <header id="header" class="sticky-top bsb-tpl-header-sticky bsb-tpl-header-sticky-animationX">
     <nav id="scrollspyNav"
       class="navbar navbar-expand-lg bsb-tpl-bg-blue bsb-navbar bsb-navbar-hover bsb-navbar-caret bsb-tpl-navbar-sticky"
@@ -1190,7 +1191,7 @@ html:root body.doubts-home-v8 #chat-widget .quick-actions.doubts-first-question 
           </div>
           <div class="offcanvas-body">
             <ul id="bsb-tpl-navbar" class="navbar-nav justify-content-end flex-grow-1">
-              <li class="nav-item"><a class="nav-link active" href="#scrollspyNav" aria-current="page"
+              <li class="nav-item"><a class="nav-link active" href="#doubtsHomeTop" aria-current="page"
                   data-bs-dismiss="offcanvas" data-bs-target="#offcanvasNavbar">首頁</a></li>
               <li class="nav-item"><a class="nav-link" href="appointment.html" data-bs-dismiss="offcanvas"
                   data-bs-target="#offcanvasNavbar">預約健檢</a></li>
@@ -2106,11 +2107,13 @@ if (pauseBtn) {
   cancelRec();
 
   // 關閉聊天視窗
+  removeChatPickers();
   chatWidget.style.display = 'none';
   chatBtn.style.display = 'block';
 }
     async function openChat() {
       cancelRec();
+      removeChatPickers();
       // V15: guarantee the senior full-screen class even if an optional voice
       // script has not loaded.  No change to appointment state or TTS backend.
       chatWidget.classList.remove("selfpay-large-v16");
@@ -2164,6 +2167,7 @@ if (pauseBtn) {
 }
     
     async function openSelfPayChat(preserveSelfPay = false) {
+  removeChatPickers();
       cancelRec();
       // Share the same senior-friendly window size as elderly health check,
       // but keep the elderly-specific voice-mode class disabled for self-pay.
@@ -2430,8 +2434,12 @@ requestAnimationFrame(() => {
        - 休診、額滿、已過的日子是灰色
     ===================================================== */
 
+    // BOOKING-PICKER-LIFETIME-V1: destroy old instances before starting another question.
     function removeChatPickers() {
-      chatBody.querySelectorAll(".chat-picker").forEach(el => el.remove());
+      chatBody.querySelectorAll(".chat-picker").forEach(el => {
+        el.querySelectorAll('input').forEach(input => { if(input._flatpickr) input._flatpickr.destroy(); });
+        el.remove();
+      });
     }
 
     /* =====================================================
@@ -2677,6 +2685,7 @@ requestAnimationFrame(() => {
 
     function showElderlyCalendar() {
       removeChatPickers();
+      if (currentStep !== "date" || bookingMode !== "health_check") return;
       if (typeof flatpickr !== "function") return;   // 日曆載入失敗時，仍可用說的
 
       const wrap = document.createElement("div");
@@ -2730,6 +2739,8 @@ requestAnimationFrame(() => {
 
       // 讀取最新的預約數量，額滿的日子變灰
       ClinicSchedule.refreshAvailability().then(() => {
+        // A late network response must not recreate a calendar after close/restart/switch.
+        if (!wrap.isConnected || input._flatpickr !== fp || currentStep !== "date" || bookingMode !== "health_check") return;
         const o = options();
         fp.set("enable", o.enable || []);
         fp.set("disable", o.disable || []);
@@ -5893,6 +5904,20 @@ window.ClinicDialogueFaqV10 = {
   <script defer src="./idscan/idscan_paddle_v1.js?v=surname1"></script>
 <script defer src="./doubts_mobile_v7.js?v=7"></script>
   <script defer src="./eligibility-navigation.js?v=1"></script>
+
+<script data-home-top-fix="v1">
+(function(){
+  document.addEventListener('click',function(event){
+    const link=event.target.closest?.('#bsb-tpl-navbar a[href="#doubtsHomeTop"]');
+    if(!link || event.button!==0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
+    event.preventDefault();
+    const top=()=>window.scrollTo({top:0,left:0,behavior:'instant'});
+    const menu=link.closest('.offcanvas');
+    if(menu?.classList.contains('show'))menu.addEventListener('hidden.bs.offcanvas',top,{once:true});
+    top();
+  });
+})();
+</script>
 </body>
 
 </html>
