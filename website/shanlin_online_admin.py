@@ -27,6 +27,8 @@ ALLOWED = {
     API+'/admin/shanlin/questions/load', API+'/admin/shanlin/questions/save',
     # SHANLIN-APPOINTMENT-ADMIN-V1
     API+'/admin/shanlin/appointment-admin',
+    API+'/admin/shanlin/clinic-settings',
+    API+'/admin/shanlin/clinic-settings-frame',
 }
 STORED_MUTATIONS = {API+'/admin/staff', API+'/admin/import-excel',
                     API+'/admin/catalog/draft', API+'/admin/catalog/publish'}
@@ -71,7 +73,7 @@ def _persistent_storage_ready():
 
 def _verified_shanlin(sess):
     if (sess.get('clinic') != 'shanlin' or sess.get('role') != 'clinic_admin'
-            or (sess.get('legacyConfig') or {}).get('name') != '山林診所'):
+            or not ((sess.get('legacyConfig') or {}).get('clinicId') == 'shanlin' or (sess.get('legacyConfig') or {}).get('name') == '山林診所')):
         raise HTTPException(403, '僅限已驗證的山林診所管理員')
     return sess
 

@@ -410,7 +410,7 @@ def _legacy_request(url, *, password='', method='GET', body=None, read_token=Non
         if method != 'GET' or url != _legacy_url_for('/api/admin/appointments'):
             raise HTTPException(403, '正式預約檢視憑證僅可讀取預約清單')
         headers = {'Accept':'application/json', 'X-DOUBTS-Read-Token':read_token}
-    limit = 5*1024*1024 if read_token is not None else 64*1024
+    limit = 5*1024*1024 if read_token is not None else (512*1024 if url.endswith('/api/admin/clinic-config') else 64*1024)
     request=urllib.request.Request(url, data=(json.dumps(body).encode('utf-8') if body is not None else None),
                                    headers=headers, method=method)
     with urllib.request.build_opener(_NoRedirect()).open(request, timeout=30 if url.endswith('/api/admin/change-password') else (15 if read_token is not None else 5)) as response:
@@ -448,9 +448,10 @@ def fetch_shanlin_clinic_config(password:str):
         actual_name=str(clinic.get('name') or '').strip()
         # A successful 8001 password check alone does NOT prove this endpoint
         # belongs to Shanlin. Fail closed to prevent silent cross-tenant mixing.
-        if actual_name.replace(' ','') != CLINICS['shanlin']:
+        if data.get('clinicId') != 'shanlin' and actual_name.replace(' ','') != CLINICS['shanlin']:
             return None,'山林 Railway 後台回傳的診所名稱「'+actual_name[:50]+'」不是山林；為避免資料混用，已停止自動帶入，請核對 site-config.js／診所設定。'
         safe=default_config('shanlin')
+        safe['clinicId']='shanlin'
         for new, old,limit in [('name','name',80),('phone','phone',60),('address','address',250),
                               ('directions','addressNote',500),('hours','hours',800)]:
             if old in clinic and isinstance(clinic[old],str):safe[new]=clinic[old][:limit]
@@ -1214,7 +1215,7 @@ def clinic_admin_health(sess=Depends(require_clinic)):
 def fetch_shanlin_live_appointments(sess):
     """Server-side read only; never retain passwords or persist appointment rows."""
     if (sess.get('clinic') != 'shanlin' or sess.get('role') != 'clinic_admin'
-            or (sess.get('legacyConfig') or {}).get('name') != '山林診所'):
+            or not ((sess.get('legacyConfig') or {}).get('clinicId') == 'shanlin' or (sess.get('legacyConfig') or {}).get('name') == '山林診所')):
         raise HTTPException(403, '僅限已驗證的山林診所管理員')
     token = sess.get('legacyReadToken')
     if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{40,100}',token):
@@ -1250,7 +1251,7 @@ class QuestionSaveIn(QuestionAccessIn):
 
 def _question_owner(sess):
     if (sess.get('clinic') != 'shanlin' or sess.get('role') != 'clinic_admin'
-            or (sess.get('legacyConfig') or {}).get('name') != '山林診所'):
+            or not ((sess.get('legacyConfig') or {}).get('clinicId') == 'shanlin' or (sess.get('legacyConfig') or {}).get('name') == '山林診所')):
         raise HTTPException(403, '僅限已驗證的山林診所管理員')
 
 
@@ -1407,3 +1408,7 @@ def save_shanlin_questions(body: QuestionSaveIn, request: Request, response: Res
 # SHANLIN-APPOINTMENT-ADMIN-V1
 from shanlin_appointment_admin import install_routes as _install_appointment_admin
 _install_appointment_admin(router)
+
+# SHANLIN-CLINIC-SETTINGS-V1
+from shanlin_clinic_settings import install_routes as _install_clinic_settings
+_install_clinic_settings(router)

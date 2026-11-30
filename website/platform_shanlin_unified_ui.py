@@ -86,6 +86,8 @@ def unified_script() -> str:
         "          ? '已從山林正式來源取得基本資料（唯讀）；正式編輯功能尚未開放。'",
         'verified clinic snapshot note',
     )
+    from shanlin_clinic_settings import enhance_script
+    script = enhance_script(script)
     return script
 
 

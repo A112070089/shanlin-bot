@@ -10,6 +10,9 @@ TEST_URL = 'https://doubts-shanlin-test-default-rtdb.asia-southeast1.firebasedat
 
 
 def apply_exhibition_schedule(clinic):
+    # Once explicitly published by the new editor, both admins use the canonical config.
+    if clinic.get('scheduleUnified') is True:
+        return clinic
     if os.getenv('PILOT_SHANLIN_STORAGE', '').strip() != 'firebase':
         return clinic
     try:

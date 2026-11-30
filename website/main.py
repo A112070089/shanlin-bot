@@ -1710,6 +1710,9 @@ CLINIC_DEFAULTS = {
     "closedDates": [],
     "selfPayDailyLimit": 0,
     "elderlyDailyLimit": 0,
+    "capacityBySlot": {},
+    "scheduleUnified": False,
+    "autoHours": False,
 }
 
 
@@ -1759,7 +1762,7 @@ def get_clinic_config():
     # Exhibition dates come from the isolated test timetable (read only).
     from shanlin_exhibition_schedule import apply_exhibition_schedule
     clinic = apply_exhibition_schedule(clinic)
-    return {"status": "success", "clinic": clinic}
+    return {"status": "success", "clinic": clinic, "settingsVersion": "clinic-settings-v1"}
 
 
 def clean_extra_answers(items: list[dict[str, Any]]) -> list[dict[str, str]]:
