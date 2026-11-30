@@ -77,8 +77,13 @@ SHANLIN_LIVE = _firebase_host() == SHANLIN_FIREBASE_HOST and (
 )
 
 
+# SHANLIN-DEFAULT-FIREBASE-V1: named apps do not imply a default app exists.
+from threading import RLock as _BookingFirebaseInitLock
+_booking_firebase_init_lock = _BookingFirebaseInitLock()
+
+
 def init_firebase():
-    # Protect the Yidian local preview from Shanlin's Firebase.
+    # Preserve the existing local-demo isolation before accessing any Firebase app.
     if _firebase_host() == SHANLIN_FIREBASE_HOST and not SHANLIN_LIVE:
         print("[SAFETY] Shanlin Firebase blocked in Yidian local preview")
         return False
@@ -86,39 +91,36 @@ def init_firebase():
         print("Firebase admin SDK not installed.")
         return False
 
-    if firebase_admin._apps:
-        return True
+    # db.reference(...) without app= uses [DEFAULT], not an arbitrary named app.
+    # Serialize check + creation so simultaneous requests cannot race initialization.
+    with _booking_firebase_init_lock:
+        try:
+            firebase_admin.get_app()
+            return True
+        except ValueError:
+            pass
 
-    if not FIREBASE_URL:
-        print("Firebase init skipped: FIREBASE_URL is empty.")
-        return False
-
-    if not FIREBASE_CREDENTIALS:
-        print("Firebase init skipped: FIREBASE_CREDENTIALS is empty.")
-        return False
-
-    try:
-        cred_dict = json.loads(FIREBASE_CREDENTIALS)
-
-        if cred_dict.get("type") != "service_account":
-            print("Firebase init skipped: invalid service account.")
+        if not FIREBASE_URL:
+            print("Firebase init skipped: FIREBASE_URL is empty.")
+            return False
+        if not FIREBASE_CREDENTIALS:
+            print("Firebase init skipped: FIREBASE_CREDENTIALS is empty.")
             return False
 
-        cred = credentials.Certificate(cred_dict)
-
-        firebase_admin.initialize_app(
-            cred,
-            {
-                "databaseURL": FIREBASE_URL
-            }
-        )
-
-        print("Firebase initialized successfully.")
-        return True
-
-    except Exception as e:
-        print(f"Firebase init failed: {e}")
-        return False
+        try:
+            cred_dict = json.loads(FIREBASE_CREDENTIALS)
+            if cred_dict.get("type") != "service_account":
+                print("Firebase init skipped: invalid service account.")
+                return False
+            cred = credentials.Certificate(cred_dict)
+            firebase_admin.initialize_app(cred, {"databaseURL": FIREBASE_URL})
+            firebase_admin.get_app()
+            print("Firebase default booking app initialized successfully.")
+            return True
+        except Exception as error:
+            # Never log the supplied credential or private key.
+            print("Firebase default booking app init failed:", type(error).__name__)
+            return False
 
 
 # ==========================================================
