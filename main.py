@@ -849,6 +849,9 @@ CLINIC_DEFAULTS = {
     "closedDates": [],
     "selfPayDailyLimit": 0,
     "elderlyDailyLimit": 0,
+    "capacityBySlot": {},
+    "scheduleUnified": False,
+    "autoHours": False,
 }
 
 CLINIC_REQUIRED = {"name", "phone", "elderlyDates", "elderlyTimes"}
@@ -892,6 +895,9 @@ class ClinicConfig(BaseModel):
     closedDates: list[str] = []
     selfPayDailyLimit: int = 0
     elderlyDailyLimit: int = 0
+    capacityBySlot: Optional[dict] = None
+    scheduleUnified: Optional[bool] = None
+    autoHours: Optional[bool] = None
 
 
 @app.get("/api/clinic-config")
@@ -908,71 +914,15 @@ async def admin_get_clinic_config(x_admin_password: Optional[str] = Header(None)
         configured = bool(db.reference("booking_config/clinic").get())
     except Exception:
         configured = False
-    return {"clinic": get_clinic(force=True), "defaults": CLINIC_DEFAULTS, "configured": configured}
+    return {"clinicId": "shanlin" if IS_SHANLIN else "yidian", "clinic": get_clinic(force=True), "defaults": CLINIC_DEFAULTS, "configured": configured}
 
 
 @app.put("/api/admin/clinic-config")
 async def admin_save_clinic_config(cfg: ClinicConfig, x_admin_password: Optional[str] = Header(None)):
-    import re as _re
     check_admin(x_admin_password)
-    d = cfg.model_dump() if hasattr(cfg, "model_dump") else cfg.dict()
-    for k in ("name", "phone", "address", "addressNote", "hours"):
-        d[k] = (d.get(k) or "").strip()
-    if not d["name"]:
-        raise HTTPException(status_code=400, detail="診所名稱不可空白")
-    if not d["phone"]:
-        raise HTTPException(status_code=400, detail="電話不可空白")
-    dates = sorted({x.strip() for x in d["elderlyDates"] if x and x.strip()})
-    times = sorted({x.strip() for x in d["elderlyTimes"] if x and x.strip()})
-    if any(not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", x) for x in dates):
-        raise HTTPException(status_code=400, detail="日期格式需為 YYYY-MM-DD")
-    if any(not _re.fullmatch(r"\d{2}:\d{2}", x) for x in times):
-        raise HTTPException(status_code=400, detail="時段格式需為 HH:MM")
-    if not dates or not times:
-        raise HTTPException(status_code=400, detail="至少要有一個可預約日期和一個時段")
-    d["elderlyDates"], d["elderlyTimes"] = dates, times
-
-    # 共用門診時段：sun~sat × morning/afternoon/evening
-    weekly = {}
-    for day in ("sun", "mon", "tue", "wed", "thu", "fri", "sat"):
-        sessions = (d.get("selfPayWeekly") or {}).get(day) or []
-        weekly[day] = [x for x in ("morning", "afternoon", "evening") if x in sessions]
-    if not any(weekly.values()):
-        raise HTTPException(status_code=400, detail="自費健檢至少要開放一個門診時段")
-    d["selfPayWeekly"] = weekly
-    sess = d.get("selfPaySessions") or {}
-    d["selfPaySessions"] = {
-        "morning": (sess.get("morning") or CLINIC_DEFAULTS["selfPaySessions"]["morning"]).strip(),
-        "afternoon": (sess.get("afternoon") or CLINIC_DEFAULTS["selfPaySessions"]["afternoon"]).strip(),
-        "evening": (sess.get("evening") or CLINIC_DEFAULTS["selfPaySessions"]["evening"]).strip(),
-    }
-    closed = sorted({x.strip() for x in d.get("closedDates") or [] if x and x.strip()})
-    if any(not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", x) for x in closed):
-        raise HTTPException(status_code=400, detail="休診日格式需為 YYYY-MM-DD")
-    d["closedDates"] = closed
-    # 老人健檢日期必須與共用排班同步，無門診或臨時休診不得預約。
-    from datetime import date as _date
-    weekday_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-    valid_dates = []
-    for value in dates:
-        try:
-            day = _date.fromisoformat(value)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="老人健檢日期不是有效日曆日期")
-        if weekly[weekday_keys[day.weekday()]] and value not in closed:
-            valid_dates.append(value)
-    if not valid_dates:
-        raise HTTPException(status_code=400, detail="老人健檢沒有可預約日期，請先安排門診並選擇開診日")
-    d["elderlyDates"] = valid_dates
-    d["selfPayDailyLimit"] = max(0, int(d.get("selfPayDailyLimit") or 0))
-    d["elderlyDailyLimit"] = max(0, int(d.get("elderlyDailyLimit") or 0))
-    d["updatedAt"] = datetime.now().isoformat(timespec="seconds")
-    try:
-        db.reference("booking_config/clinic").set(d)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"儲存失敗：{e}")
-    get_clinic(force=True)
-    return {"status": "success", "clinic": d}
+    changes=cfg.model_dump() if hasattr(cfg,'model_dump') else cfg.dict()
+    saved=_clinic_save(changes)
+    return {'status':'success','clinic':saved}
 
 
 # ══════════════════════════════════════
@@ -1102,8 +1052,7 @@ async def create_appointment_read_session(payload: dict):
     check_admin(password)
     if not IS_SHANLIN:
         raise HTTPException(503, "山林診所資料來源尚未核對")
-    if get_clinic(force=True).get("name", "").replace(" ", "").strip() != "山林診所":
-        raise HTTPException(503, "正式資料來源並非山林診所")
+    # IS_SHANLIN verifies the fixed database identity independently of editable display name.
     now = time.time()
     with _APPOINTMENT_READ_LOCK:
         for digest, expires in list(_APPOINTMENT_READ_TOKENS.items()):
@@ -1358,3 +1307,137 @@ async def admin_import_excel(file: UploadFile = File(...), x_admin_password: Opt
 @app.get("/")
 async def root():
     return {"status": "ok", "service": f"{get_clinic()['name']} LINE Bot API"}
+
+
+# SHANLIN-CLINIC-SETTINGS-V1: one canonical configuration for both admin screens.
+def _clinic_revision(value):
+    def normalized(v):
+        if isinstance(v,dict):return {k:normalized(x) for k,x in v.items() if x is not None and x!=[] and x!={}}
+        if isinstance(v,list):return [normalized(x) for x in v]
+        return v
+    return hashlib.sha256(json.dumps(normalized(value or {}), sort_keys=True, ensure_ascii=False,
+        separators=(',', ':')).encode()).hexdigest()
+
+
+def _clinic_hours(d):
+    keys=('mon','tue','wed','thu','fri','sat','sun')
+    labels=('一','二','三','四','五','六','日')
+    session_labels={'morning':'上午','afternoon':'下午','evening':'晚上'}
+    groups=[]
+    for i,key in enumerate(keys):
+        signature=tuple(d['selfPayWeekly'][key])
+        text='、'.join(session_labels[s]+' '+d['selfPaySessions'][s] for s in signature) or '休診'
+        if groups and groups[-1][2]==signature:
+            groups[-1][1]=i
+        else:
+            groups.append([i,i,signature,text])
+    text='\n'.join(('週'+labels[a]+('至週'+labels[b] if b!=a else ''))+'：'+v for a,b,_,v in groups)
+    if d.get('closedDates'):
+        text+='\n臨時休診：'+'、'.join(day.replace('-','/') for day in d['closedDates'])
+    return text
+
+
+def _clinic_validate(changes, current):
+    import re as _re
+    from copy import deepcopy as _copy
+    from datetime import date as _date
+    fields=set(CLINIC_DEFAULTS)
+    if not isinstance(changes,dict) or set(changes)-fields:
+        raise HTTPException(422,'診所設定欄位不正確')
+    d=_copy(CLINIC_DEFAULTS)
+    d.update(_copy(current or {}))
+    d.update({k:v for k,v in changes.items() if v is not None})
+    for k,limit in [('name',80),('phone',60),('address',250),('addressNote',500),('hours',12000)]:
+        if not isinstance(d.get(k),str) or len(d[k])>limit:
+            raise HTTPException(422,'診所基本資料長度或格式不正確')
+        d[k]=d[k].strip()
+    if not d['name'] or not d['phone']:
+        raise HTTPException(422,'請填寫診所名稱與電話')
+    def dates(key):
+        values=d.get(key) or []
+        if not isinstance(values,list) or len(values)>366:
+            raise HTTPException(422,'日期清單過長或格式不正確')
+        for value in values:
+            try:
+                if not isinstance(value,str) or _date.fromisoformat(value).isoformat()!=value:raise ValueError()
+            except (TypeError,ValueError):raise HTTPException(422,'請輸入有效的 YYYY-MM-DD 日期') from None
+        return sorted(set(values))
+    d['elderlyDates']=dates('elderlyDates');d['closedDates']=dates('closedDates')
+    slots=d.get('elderlyTimes')
+    if not isinstance(slots,list) or not 1<=len(slots)<=48 or any(not isinstance(t,str) or not _re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',t) for t in slots):
+        raise HTTPException(422,'請設定至少一個有效的 HH:MM 老人健檢時段')
+    d['elderlyTimes']=sorted(set(slots))
+    weekly=d.get('selfPayWeekly')
+    keys=('sun','mon','tue','wed','thu','fri','sat');sessions=('morning','afternoon','evening')
+    if not isinstance(weekly,dict) or set(weekly)-set(keys):raise HTTPException(422,'每週排班格式不正確')
+    normalized={}
+    for key in keys:
+        selected=weekly.get(key) or []
+        if not isinstance(selected,list) or any(v not in sessions for v in selected):raise HTTPException(422,'排班診別不正確')
+        normalized[key]=[v for v in sessions if v in selected]
+    d['selfPayWeekly']=normalized
+    ranges=d.get('selfPaySessions')
+    if not isinstance(ranges,dict) or set(ranges)-set(sessions):raise HTTPException(422,'診別時間格式不正確')
+    for key in sessions:
+        value=ranges.get(key,'')
+        if not isinstance(value,str) or not _re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d',value) or value[:5]>=value[6:]:
+            raise HTTPException(422,'診別時間請填 HH:MM-HH:MM，結束須晚於開始')
+    d['selfPaySessions']={k:ranges[k] for k in sessions}
+    weekday_keys=('mon','tue','wed','thu','fri','sat','sun')
+    invalid=[day for day in d['elderlyDates'] if day in d['closedDates'] or not normalized[weekday_keys[_date.fromisoformat(day).weekday()]]]
+    if invalid:raise HTTPException(422,'老人健檢日期包含休診日或未排班日期，請先移除：'+'、'.join(invalid[:5]))
+    if not d['elderlyDates']:raise HTTPException(422,'請設定至少一個老人健檢日期')
+    for key in ('selfPayDailyLimit','elderlyDailyLimit'):
+        if type(d.get(key)) is not int or not 0<=d[key]<=10000:raise HTTPException(422,'每日名額請填 0 至 10000 的整數')
+    for key in ('autoHours','scheduleUnified'):
+        if type(d.get(key)) is not bool:raise HTTPException(422,'診所設定開關格式不正確')
+    caps=d.get('capacityBySlot') or {}
+    if not isinstance(caps,dict) or len(caps)>366:raise HTTPException(422,'時段名額格式不正確')
+    for slots_map in caps.values():
+        if not isinstance(slots_map,dict) or len(slots_map)>48 or any(type(n) is not int or not 0<=n<=10000 for n in slots_map.values()):
+            raise HTTPException(422,'時段名額請填 0 至 10000 的整數')
+    if caps:
+        # Preserve existing quotas when the old admin does not send this field;
+        # remove stale keys and initialize newly added slots consistently.
+        d['capacityBySlot']={day:{slot:caps.get(day,{}).get(slot,5) for slot in d['elderlyTimes']} for day in d['elderlyDates']}
+    else:d['capacityBySlot']={}
+    if d['autoHours']:d['hours']=_clinic_hours(d)
+    d['updatedAt']=datetime.now().isoformat(timespec='microseconds')
+    return d
+
+
+def _clinic_save(changes, expected=None):
+    reference=db.reference('booking_config/clinic')
+    def update(current):
+        if current is not None and not isinstance(current,dict):raise HTTPException(503,'診所設定格式異常，尚未儲存')
+        if expected is not None and not secrets.compare_digest(expected,_clinic_revision(current)):
+            raise HTTPException(409,'設定已被另一個後台更新，請重新讀取後再編輯；本次未儲存')
+        return _clinic_validate(changes,current)
+    try:
+        saved=reference.transaction(update)
+    except HTTPException:raise
+    except Exception:raise HTTPException(503,'儲存結果尚未確認，請重新讀取設定核對，勿直接重複儲存') from None
+    _clinic_cache.update(data=None,at=0.0)
+    return saved
+
+
+@app.get('/api/admin/clinic-settings')
+def clinic_settings_read(x_admin_password:Optional[str]=Header(None),x_doubts_read_token:Optional[str]=Header(None)):
+    if not IS_SHANLIN:raise HTTPException(404)
+    check_appointment_reader(x_admin_password,x_doubts_read_token)
+    try:
+        saved=db.reference('booking_config/clinic').get()
+        if not isinstance(saved,dict):raise ValueError()
+    except Exception:raise HTTPException(503,'無法讀取正式診所設定，請稍後再試') from None
+    merged=dict(CLINIC_DEFAULTS);merged.update(saved)
+    return JSONResponse({'clinicId':'shanlin','clinic':merged,'revision':_clinic_revision(saved)},headers={'Cache-Control':'no-store, private'})
+
+
+@app.put('/api/admin/clinic-settings')
+def clinic_settings_save(payload:dict,x_admin_password:Optional[str]=Header(None)):
+    if not IS_SHANLIN:raise HTTPException(404)
+    check_admin(x_admin_password)
+    if set(payload)!={'clinic','revision'} or not isinstance(payload['revision'],str) or len(payload['revision'])!=64:
+        raise HTTPException(422,'請重新載入診所設定')
+    saved=_clinic_save(payload['clinic'],payload['revision'])
+    return JSONResponse({'success':True,'clinicId':'shanlin','clinic':saved,'revision':_clinic_revision(saved)},headers={'Cache-Control':'no-store, private'})
