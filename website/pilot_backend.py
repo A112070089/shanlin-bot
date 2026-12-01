@@ -567,6 +567,7 @@ class DepartmentIn(BaseModel):
     id:str=Field(pattern=r'^[a-z][a-z0-9_-]{2,39}$')
     name:str=Field(min_length=2,max_length=50)
     enabled:bool=True
+    description:str | None=Field(default=None,max_length=1500)
 
 class PhysicianIn(BaseModel):
     id:str=Field(pattern=r'^[a-z][a-z0-9_-]{2,39}$')
@@ -574,6 +575,7 @@ class PhysicianIn(BaseModel):
     departmentId:str=Field(pattern=r'^[a-z][a-z0-9_-]{2,39}$')
     title:str=Field(default='',max_length=70)
     enabled:bool=True
+    description:str | None=Field(default=None,max_length=1500)
 
 class StaffIn(BaseModel):
     departments:list['DepartmentIn']=Field(default_factory=list,max_length=40)
@@ -1002,11 +1004,11 @@ def update_config(body:ConfigIn,sess=Depends(require_clinic_mutation)):
 def update_staff(body:StaffIn,sess=Depends(require_clinic_mutation)):
     slug=sess['clinic']
     if slug=='shanlin':
-        return _staff_upstream(sess,body.model_dump())
+        return _staff_upstream(sess,body.model_dump(exclude_none=True))
     backend=store().backend(slug)
 
-    departments=[x.model_dump() for x in body.departments]
-    physicians=[x.model_dump() for x in body.physicians]
+    departments=[x.model_dump(exclude_none=True) for x in body.departments]
+    physicians=[x.model_dump(exclude_none=True) for x in body.physicians]
 
     def apply_update(existing):
         if not isinstance(existing,dict) or not existing:
@@ -1447,15 +1449,15 @@ def _staff_upstream(sess, body=None):
         headers={'Content-Type':'application/json','X-DOUBTS-Staff-Token':token})
     try:
         with urllib.request.build_opener(_NoRedirect()).open(req,timeout=12) as res:
-            raw=res.read(128*1024+1)
-            if len(raw)>128*1024:raise ValueError()
+            raw=res.read(1024*1024+1)
+            if len(raw)>1024*1024:raise ValueError()
             data=json.loads(raw)
         if (not isinstance(data,dict) or data.get('clinicId')!='shanlin' or type(data.get('staffInitialized')) is not bool
             or not re.fullmatch(r'[0-9a-f]{64}',str(data.get('staffRevision','')))):
             raise ValueError()
         parsed=StaffIn.model_validate({'departments':data.get('departments'), 'physicians':data.get('physicians'),
                                       'expectedRevision':data['staffRevision']})
-        sections={'departments':[x.model_dump() for x in parsed.departments], 'physicians':[x.model_dump() for x in parsed.physicians]}
+        sections={'departments':[x.model_dump(exclude_none=True) for x in parsed.departments], 'physicians':[x.model_dump(exclude_none=True) for x in parsed.physicians]}
         if staff_revision(sections)!=data['staffRevision']:raise ValueError()
         if body is not None and (not data.get('success') or sections!={k:body[k] for k in sections}):raise ValueError()
         return {**data,**sections}
@@ -1472,11 +1474,11 @@ def _public_shanlin_staff():
     req=urllib.request.Request(_legacy_url_for('/api/clinic-staff'),headers={'Accept':'application/json'})
     try:
         with urllib.request.build_opener(_NoRedirect()).open(req,timeout=5) as res:
-            raw=res.read(128*1024+1)
-        if len(raw)>128*1024:raise ValueError()
+            raw=res.read(1024*1024+1)
+        if len(raw)>1024*1024:raise ValueError()
         data=json.loads(raw)
         if not isinstance(data,dict) or data.get('clinicId')!='shanlin':raise ValueError()
         parsed=StaffIn.model_validate({'departments':data.get('departments'), 'physicians':data.get('physicians'),
                                       'expectedRevision':'0'*64})
-        return {'departments':[x.model_dump() for x in parsed.departments], 'physicians':[x.model_dump() for x in parsed.physicians]}
+        return {'departments':[x.model_dump(exclude_none=True) for x in parsed.departments], 'physicians':[x.model_dump(exclude_none=True) for x in parsed.physicians]}
     except (OSError,ValueError,TypeError):raise HTTPException(503,'暫時無法取得最新科別與醫師資料') from None

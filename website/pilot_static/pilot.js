@@ -443,13 +443,14 @@
     }catch(err){toast(err.message,true);}
   }
   async function saveStaff(){
-    if(staffSaving)return;
+    if(staffSaving || (!staffDirty && (clinic!=='shanlin'||adminState?.staffInitialized)))return;
+    if(!validateStaffDetails())return;
     if(!adminState?.staffRevision || (clinic==='shanlin'&&!adminState.staffReady)){
       toast('尚未取得正式科別與醫師授權，請登出再登入。',true);return;
     }
     const owner=clinic,state=adminState;
     const body={departments:structuredClone(workingDepartments),physicians:structuredClone(workingPhysicians),expectedRevision:adminState.staffRevision};
-    if(clinic==='shanlin'&&!window.confirm((adminState.staffInitialized?'更新正式科別與醫師名單？':'首次啟用科別與醫師連動：請先確認已移除測試科別及測試醫師。')+'\n儲存後，LINE 的科別與醫師查詢會使用這份名單。此處沒有個別醫師排班資料。'))return;
+    if(clinic==='shanlin'&&!window.confirm((adminState.staffInitialized?'更新正式科別、醫師與介紹？':'首次啟用科別與醫師連動：請先確認已移除測試科別及測試醫師。')+'\n儲存後，LINE 的科別、醫師與介紹查詢會使用這份資料。此處沒有個別醫師排班資料。'))return;
     staffSaving=true;renderStaffEditor();
     try{
       const result=await request('/admin/staff',{method:'PUT',body});
@@ -470,51 +471,134 @@
     }finally{staffSaving=false;if(clinic===owner&&adminState===state)renderStaffEditor();}
   }
   function makeId(prefix){const bytes=crypto.getRandomValues(new Uint8Array(8));return prefix+'_'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');}
-  function renderStaffEditor(){
-    const shanlin=clinic==='shanlin';
-    const note=$('staffPane')?.querySelector('.panel-head p');
-    if(note)note.textContent=shanlin?'儲存正式科別與醫師名單後，LINE 查詢會使用最新資料；此處不設定個別醫師排班。':'診所人員自行新增、移除科別及醫師；儲存後顯示在本診所前台。';
-    $('saveStaffBtn').disabled=staffSaving||(shanlin&&!adminState?.staffReady);
-    if(shanlin && !staffSaving){
-      if(!adminState?.staffReady)text('staffStatus',adminState?.staffError||'正式科別與醫師連線尚未就緒，請登出再登入。');
-      else if(!adminState.staffInitialized)text('staffStatus','尚未發布正式名單。以下保留原公版編輯內容；核對並移除測試資料後，按「儲存科別與醫師」才會啟用 LINE 連動。');
+  let staffSelectedDepartment=null,staffSelectedPhysician=null,staffPreviewMode='departments';
+  function buildStaffEditor(){
+    const pane=$('staffPane');
+    pane.innerHTML=`<div class="panel-head"><div><h2>科別與醫師資料</h2><p></p></div></div>
+    <div class="staff-details-grid"><div class="staff-managers">
+    <section class="soft-panel"><h3>管理科別</h3><div class="inline-fields"><input id="newDepartmentName" maxlength="50" placeholder="輸入新科別名稱" aria-label="新增科別名稱"><button type="button" id="addDepartmentBtn" class="primary-button">新增科別</button></div><div id="departmentList" class="managed-list"></div>
+    <div id="staffDepartmentEdit"><h4>編輯科別</h4><label>科別名稱<input id="staffDepartmentName" maxlength="50"></label><label>科別介紹（選填）<textarea id="staffDepartmentDescription" maxlength="1500" rows="6" placeholder="填寫服務內容；LINE 被詢問介紹時才會提供。"></textarea></label><label class="staff-check"><input id="staffDepartmentEnabled" type="checkbox">啟用此科別</label></div></section>
+    <section class="soft-panel"><h3>管理醫師</h3><label>新增醫師姓名<input id="newPhysicianName" maxlength="60" placeholder="例如：陳醫師"></label><label>所屬科別<select id="newPhysicianDepartment"></select></label><label>職稱／備註（選填）<input id="newPhysicianTitle" maxlength="70" placeholder="例如：主治醫師"></label><button type="button" id="addPhysicianBtn" class="primary-button">新增醫師</button><div id="physicianList" class="managed-list"></div>
+    <div id="staffPhysicianEdit"><h4>編輯醫師</h4><label>醫師姓名<input id="staffPhysicianName" maxlength="60"></label><label>所屬科別<select id="staffPhysicianDepartment"></select></label><label>職稱／備註（選填）<input id="staffPhysicianTitle" maxlength="70"></label><label>醫師介紹／專長（選填）<textarea id="staffPhysicianDescription" maxlength="1500" rows="6" placeholder="填寫經歷與專長；LINE 被詢問介紹時才會提供。"></textarea></label><label class="staff-check"><input id="staffPhysicianEnabled" type="checkbox">啟用此醫師</label></div></section></div>
+    <aside class="staff-preview"><h3>套用後的樣子</h3><p class="staff-preview-note">即時模擬預覽，尚未儲存的修改不會更新 LINE。</p><div class="staff-chat-head"><strong id="staffPreviewClinic"></strong><small>LINE 資訊查詢預覽</small></div><div class="staff-preview-controls"><button type="button" data-staff-preview="departments">問科別名單</button><button type="button" data-staff-preview="physicians">問醫師名單</button><button type="button" data-staff-preview="departmentInfo">問科別介紹</button><button type="button" data-staff-preview="physicianInfo">問醫師介紹</button></div><label id="staffPreviewTargetLabel">選擇查詢對象<select id="staffPreviewTarget"></select></label><div class="staff-chat" aria-live="polite"><div id="staffPreviewQuestion" class="staff-bubble user"></div><div id="staffPreviewAnswer" class="staff-bubble bot"></div></div><p class="staff-preview-note">只依本頁資料模擬回覆。未填寫的介紹會顯示「尚未提供」。個別醫師排班請另行向診所確認。</p></aside></div>
+    <div class="form-footer"><button id="saveStaffBtn" type="button" class="primary-button">儲存科別與醫師</button><span id="staffStatus" role="status"></span></div>`;
+    const style=document.createElement('style');style.textContent=`
+    #staffPane .staff-details-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(290px,350px);gap:24px;align-items:start}
+    #staffPane .staff-managers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;min-width:0}
+    #staffPane .soft-panel,#staffPane .staff-preview{min-width:0}
+    #staffPane input,#staffPane select,#staffPane textarea{max-width:100%;min-width:0;font:inherit;box-sizing:border-box}
+    #staffPane textarea{width:100%;resize:vertical;background:white;border:1px solid #b2cbd9;border-radius:12px;padding:14px;line-height:1.6;color:#1c3b4c}
+    #staffPane button{min-height:48px;white-space:normal;overflow-wrap:anywhere}
+    #staffPane .inline-fields{flex-wrap:wrap}#staffPane .inline-fields input{width:100%}
+    #staffPane .staff-row{display:flex;gap:8px;align-items:center;border:1px solid #c9dfe8;background:white;border-radius:12px;padding:8px}
+    #staffPane .staff-row.selected{border:2px solid #355e73}#staffPane .staff-row .staff-select{flex:1;text-align:left;border:0;background:transparent;color:inherit;min-width:0;font:inherit;font-weight:700}
+    #staffPane .staff-row small{display:block;font-weight:400;font-size:.85em}#staffPane .staff-check{display:flex;align-items:center;gap:12px}#staffPane .staff-check input{width:24px;height:24px}
+    #staffPane h4{border-top:1px solid #c9dfe8;padding-top:24px;margin-top:24px}
+    #staffPane .staff-preview{border:1px solid #c9dfe8;border-radius:20px;overflow:hidden;background:#e8f2f5;position:sticky;top:16px}
+    #staffPane .staff-preview h3{padding:20px;margin:0;background:white}#staffPane .staff-preview-note{padding:12px 20px;margin:0;font-size:.9em}
+    #staffPane .staff-chat-head{padding:20px;background:#dbe9ef}#staffPane .staff-chat-head small{display:block}
+    #staffPane .staff-preview-controls{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:16px}
+    #staffPane .staff-preview-controls button{font:inherit;font-size:.9em;border:1px solid #b2cbd9;background:white;color:#1c3b4c;border-radius:12px}
+    #staffPane .staff-preview-controls button[aria-pressed=true]{background:#355e73;color:white}
+    #staffPane #staffPreviewTargetLabel{margin:0 16px}#staffPane .staff-chat{padding:20px;display:flex;flex-direction:column;gap:20px}
+    #staffPane .staff-bubble{padding:16px;border-radius:20px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;line-height:1.7}
+    #staffPane .staff-bubble.user{background:#8BA8BA;align-self:flex-end}#staffPane .staff-bubble.bot{background:white;border:1px solid #c9dfe8}
+    @media(max-width:1250px){#staffPane .staff-managers{grid-template-columns:1fr}}
+    @media(max-width:850px){#staffPane .staff-details-grid{grid-template-columns:1fr}#staffPane .staff-preview{position:static}}
+    `;pane.append(style);
+    const bindField=(id,collection,key,selection)=>$(id).addEventListener('input',()=>{
+      const item=collection().find(x=>x.id===selection());if(!item)return;
+      item[key]=$(id).type==='checkbox'?$(id).checked:$(id).value;
+      staffDirty=true;updateStaffSaveButton();renderStaffLists();renderStaffPreview();
+    });
+    for(const [id,key] of [['staffDepartmentName','name'],['staffDepartmentDescription','description'],['staffDepartmentEnabled','enabled']])bindField(id,()=>workingDepartments,key,()=>staffSelectedDepartment);
+    for(const [id,key] of [['staffPhysicianName','name'],['staffPhysicianDescription','description'],['staffPhysicianTitle','title'],['staffPhysicianDepartment','departmentId'],['staffPhysicianEnabled','enabled']])bindField(id,()=>workingPhysicians,key,()=>staffSelectedPhysician);
+    pane.querySelectorAll('[data-staff-preview]').forEach(b=>b.onclick=()=>{staffPreviewMode=b.dataset.staffPreview;renderStaffPreview();});
+    $('staffPreviewTarget').onchange=()=>renderStaffPreview(true);
+  }
+  function updateStaffSaveButton(){
+    $('saveStaffBtn').disabled=staffSaving||!staffDirty||(clinic==='shanlin'&&!adminState?.staffReady);
+    // Allow intentional first publication of a reviewed pre-existing roster.
+    if(clinic==='shanlin'&&adminState?.staffReady&&!adminState.staffInitialized&&!staffSaving)$('saveStaffBtn').disabled=false;
+    if(staffDirty)text('staffStatus','有未儲存的修改；右側為預覽，儲存後才更新正式資料。');
+  }
+  function renderStaffLists(){
+    const depSelect=$('newPhysicianDepartment'),editSelect=$('staffPhysicianDepartment');
+    for(const select of [depSelect,editSelect]){
+      const old=select.value;select.replaceChildren();for(const d of workingDepartments)select.append(new Option(d.name||'未命名科別',d.id));
+      if(workingDepartments.some(d=>d.id===old))select.value=old;
     }
-    const depList=$('departmentList'),docList=$('physicianList'),depSelect=$('newPhysicianDepartment');
-    depList.replaceChildren();docList.replaceChildren();depSelect.replaceChildren();
-    for(const d of workingDepartments){
-      const option=new Option(d.name,d.id);depSelect.append(option);
-      const row=document.createElement('div');row.className='managed-row';
-      const title=document.createElement('strong');title.textContent=d.name;
-      const remove=document.createElement('button');remove.type='button';remove.className='outline-button compact-button';remove.textContent='移除';
-      remove.addEventListener('click',()=>{
-        if(workingPhysicians.some(p=>p.departmentId===d.id)){toast('此科別已有醫師，請先移除或調整醫師。',true);return;}
-        workingDepartments=workingDepartments.filter(x=>x.id!==d.id);staffDirty=true;renderStaffEditor();
-      });row.append(title,remove);depList.append(row);
-    }
-    for(const p of workingPhysicians){
-      const row=document.createElement('div');row.className='managed-row';
-      const desc=document.createElement('div');const title=document.createElement('strong');title.textContent=p.name;
-      const sub=document.createElement('small');sub.textContent=(workingDepartments.find(d=>d.id===p.departmentId)?.name||'未知科別')+(p.title?' · '+p.title:'');
-      desc.append(title,sub);const remove=document.createElement('button');remove.type='button';remove.className='outline-button compact-button';remove.textContent='移除';
-      remove.addEventListener('click',()=>{workingPhysicians=workingPhysicians.filter(x=>x.id!==p.id);staffDirty=true;renderStaffEditor();});
-      row.append(desc,remove);docList.append(row);
+    for(const [container,items,selected,isDoc] of [['departmentList',workingDepartments,staffSelectedDepartment,false],['physicianList',workingPhysicians,staffSelectedPhysician,true]]){
+      const holder=$(container);holder.replaceChildren();
+      if(!items.length){const p=document.createElement('p');p.textContent=isDoc?'尚未新增醫師。':'尚未新增科別。';holder.append(p);}
+      for(const item of items){
+        const row=document.createElement('div');row.className='staff-row'+(item.id===selected?' selected':'');
+        const choose=document.createElement('button');choose.type='button';choose.className='staff-select';choose.textContent=item.name||(isDoc?'未命名醫師':'未命名科別');choose.setAttribute('aria-pressed',String(item.id===selected));
+        const sub=document.createElement('small');sub.textContent=(isDoc?(workingDepartments.find(d=>d.id===item.departmentId)?.name||'未指定科別')+(item.title?' · '+item.title:''):'點選編輯介紹')+(item.enabled?'':' · 未啟用');choose.append(sub);
+        choose.onclick=()=>{if(isDoc)staffSelectedPhysician=item.id;else staffSelectedDepartment=item.id;renderStaffEditor();};
+        const remove=document.createElement('button');remove.type='button';remove.className='outline-button compact-button';remove.textContent='移除';remove.setAttribute('aria-label','移除'+item.name);
+        remove.onclick=()=>{
+          if(!isDoc&&workingPhysicians.some(p=>p.departmentId===item.id)){toast('此科別已有醫師，請先移除或調整醫師。',true);return;}
+          if(!window.confirm('移除「'+item.name+'」？儲存後才會更新正式資料。'))return;
+          if(isDoc)workingPhysicians=workingPhysicians.filter(p=>p.id!==item.id);else workingDepartments=workingDepartments.filter(d=>d.id!==item.id);
+          staffDirty=true;renderStaffEditor();
+        };row.append(choose,remove);holder.append(row);
+      }
     }
     text('metricDepartments',workingDepartments.length);
   }
+  function renderStaffEditor(){
+    const shanlin=clinic==='shanlin';
+    $('staffPane').querySelector('.panel-head p').textContent=shanlin?'儲存後，LINE 會依問題提供科別、醫師名單或對應介紹；此處不設定個別醫師排班。':'編輯本診所的科別與醫師資料。右側為資訊查詢模擬預覽，頤典展示不串接 LINE。';
+    if(!workingDepartments.some(d=>d.id===staffSelectedDepartment))staffSelectedDepartment=workingDepartments[0]?.id||null;
+    if(!workingPhysicians.some(p=>p.id===staffSelectedPhysician))staffSelectedPhysician=workingPhysicians[0]?.id||null;
+    renderStaffLists();
+    const d=workingDepartments.find(x=>x.id===staffSelectedDepartment),p=workingPhysicians.find(x=>x.id===staffSelectedPhysician);
+    $('staffDepartmentEdit').hidden=!d;$('staffPhysicianEdit').hidden=!p;
+    for(const [prefix,item] of [['staffDepartment',d],['staffPhysician',p]])if(item){
+      $(prefix+'Name').value=item.name;$(prefix+'Description').value=item.description||'';$(prefix+'Enabled').checked=item.enabled;
+    }
+    if(p){$('staffPhysicianTitle').value=p.title||'';$('staffPhysicianDepartment').value=p.departmentId;}
+    updateStaffSaveButton();
+    if(shanlin&&!staffSaving){
+      if(!adminState?.staffReady)text('staffStatus',adminState?.staffError||'正式資料連線尚未就緒，請登出再登入。');
+      else if(!adminState.staffInitialized)text('staffStatus','尚未發布正式資料；核對並移除測試資料後，按儲存才啟用 LINE 連動。');
+    }
+    renderStaffPreview();
+  }
+  function renderStaffPreview(keepTarget=false){
+    const ds=workingDepartments.filter(d=>d.enabled),ids=new Set(ds.map(d=>d.id)),ps=workingPhysicians.filter(p=>p.enabled&&ids.has(p.departmentId));
+    text('staffPreviewClinic',adminState?.config?.name||'診所');
+    const doctor=staffPreviewMode==='physicianInfo',info=doctor||staffPreviewMode==='departmentInfo';
+    const select=$('staffPreviewTarget'),old=select.value,items=doctor?ps:ds;
+    select.replaceChildren();items.forEach(i=>select.append(new Option(i.name,i.id)));
+    const preferred=keepTarget?old:(doctor?staffSelectedPhysician:staffSelectedDepartment);
+    if(items.some(i=>i.id===preferred))select.value=preferred;else if(items.some(i=>i.id===old))select.value=old;
+    $('staffPreviewTargetLabel').hidden=!info;
+    $('staffPane').querySelectorAll('[data-staff-preview]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.staffPreview===staffPreviewMode)));
+    let q='',answer='';
+    if(info){const item=items.find(i=>i.id===select.value);q=item?'請介紹'+item.name:'想了解'+(doctor?'醫師':'科別')+'介紹';answer=item?item.name+'｜'+(doctor?'人員介紹／專長':'科別介紹')+'\n\n'+(item.description?.trim()||'目前尚未提供這項介紹，請聯絡診所確認。'):'目前沒有已公告的'+(doctor?'醫師':'科別')+'資料。';}
+    else if(staffPreviewMode==='physicians'){q='你們有哪些醫師？';answer=ps.length?'🏥 醫師與人員名單（依診所最新公告）\n\n'+ps.map((p,i)=>(i+1)+'. '+p.name+(p.title?'（'+p.title+'）':'')+'｜'+ds.find(d=>d.id===p.departmentId).name).join('\n'):'目前尚未公告醫師／營養師名單，請聯絡診所確認。';}
+    else{q='你們有哪些科別？';answer=ds.length?'🏥 診所科別（依診所最新公告）\n\n'+ds.map((d,i)=>(i+1)+'. '+d.name).join('\n'):'目前沒有已公告的科別與醫師資料，請聯絡診所確認。';}
+    text('staffPreviewQuestion',q);text('staffPreviewAnswer',answer);
+  }
+  function validateStaffDetails(){
+    const seen=new Set();
+    for(const d of workingDepartments){d.name=d.name.trim();if(d.name.length<2||d.name.length>50||seen.has(d.name)){toast('科別名稱需為 2～50 個字，且不可重複。',true);return false;}seen.add(d.name);}
+    const people=new Set();
+    for(const p of workingPhysicians){p.name=p.name.trim();const key=p.departmentId+'|'+p.name;if(p.name.length<2||p.name.length>60||people.has(key)||!workingDepartments.some(d=>d.id===p.departmentId)){toast('請檢查醫師姓名、所屬科別與同科別重複姓名。',true);return false;}people.add(key);}
+    for(const item of [...workingDepartments,...workingPhysicians])if(typeof item.description==='string')item.description=item.description.replace(/\r\n?/g,'\n').trim();
+    return true;
+  }
   function addDepartment(){
     const name=$('newDepartmentName').value.trim();
-    if(name.length<2 || name.length>50){toast('科別名稱需為 2～50 個字',true);return;}
-    if(workingDepartments.some(x=>x.name===name)){toast('科別名稱不可重複',true);return;}
-    if(workingDepartments.length>=40){toast('最多 40 個科別',true);return;}
-    workingDepartments.push({id:makeId('dep'),name,enabled:true});staffDirty=true;$('newDepartmentName').value='';renderStaffEditor();
+    if(name.length<2||name.length>50||workingDepartments.some(x=>x.name===name)||workingDepartments.length>=40){toast('科別名稱需為 2～50 個字且不可重複；最多 40 個科別。',true);return;}
+    const id=makeId('dep');workingDepartments.push({id,name,enabled:true});staffSelectedDepartment=id;staffDirty=true;$('newDepartmentName').value='';renderStaffEditor();
   }
   function addPhysician(){
-    const name=$('newPhysicianName').value.trim(), departmentId=$('newPhysicianDepartment').value,title=$('newPhysicianTitle').value.trim();
-    if(name.length<2 || name.length>60 || !workingDepartments.some(x=>x.id===departmentId)){toast('請輸入醫師姓名並選擇所屬科別',true);return;}
-    if(workingPhysicians.length>=100){toast('最多 100 位醫師',true);return;}
-    if(workingPhysicians.some(x=>x.name===name&&x.departmentId===departmentId)){toast('同科別已有相同醫師',true);return;}
-    workingPhysicians.push({id:makeId('doc'),name,departmentId,title,enabled:true});staffDirty=true;
-    $('newPhysicianName').value='';$('newPhysicianTitle').value='';renderStaffEditor();
+    const name=$('newPhysicianName').value.trim(),departmentId=$('newPhysicianDepartment').value,title=$('newPhysicianTitle').value.trim();
+    if(name.length<2||name.length>60||!workingDepartments.some(x=>x.id===departmentId)||workingPhysicians.length>=100||workingPhysicians.some(x=>x.name===name&&x.departmentId===departmentId)){toast('請檢查姓名與科別，同科別不可重複醫師；最多 100 位。',true);return;}
+    const id=makeId('doc');workingPhysicians.push({id,name,departmentId,title,enabled:true});staffSelectedPhysician=id;staffDirty=true;$('newPhysicianName').value='';$('newPhysicianTitle').value='';renderStaffEditor();
   }
   function renderAdminChecklist(){
     const c=adminState?.config||{};
@@ -1078,6 +1162,7 @@
   }
 
   function bind(){
+    buildStaffEditor();
     bindQuestionAdmin();
     $('shanlinHomeLink').addEventListener('click',event=>{if(!confirmDiscardUnsavedClinicChanges())event.preventDefault();});
     document.querySelectorAll('[data-select-clinic]').forEach(btn=>btn.addEventListener('click',withUnsavedGuard(()=>pickClinic(btn.dataset.selectClinic))));
