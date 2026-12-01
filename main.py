@@ -1464,24 +1464,32 @@ def _staff_clean(value):
         if not isinstance(v,str) or not minimum<=len(v.strip())<=limit or any(ord(c)<32 for c in v):
             raise HTTPException(422, '科別或醫師文字格式不正確')
         return v.strip()
+    def description(item, target):
+        if 'description' not in item:return
+        v=item['description']
+        if not isinstance(v,str) or len(v)>1500 or any(ord(c)<32 and c not in '\n\r\t' for c in v):
+            raise HTTPException(422,'介紹最多 1500 個字，不可包含控制字元')
+        target['description']=v.replace('\r\n','\n').replace('\r','\n').strip()
     def ident(v):
         if not isinstance(v,str) or not re.fullmatch(r'[a-z][a-z0-9_-]{2,39}',v):
             raise HTTPException(422, '科別或醫師識別碼格式不正確')
         return v
     departments=[]; physicians=[]
     for d in ds:
-        if not isinstance(d,dict) or set(d)!={'id','name','enabled'} or type(d.get('enabled')) is not bool:
+        if not isinstance(d,dict) or (not {'id','name','enabled'}<=set(d) or bool(set(d)-{'id','name','enabled','description'})) or type(d.get('enabled')) is not bool:
             raise HTTPException(422, '科別格式不正確')
         departments.append({'id':ident(d['id']),'name':string(d['name'],50,2),'enabled':d['enabled']})
+        description(d,departments[-1])
     ids=[d['id'] for d in departments]
     if len(set(ids))!=len(ids):raise HTTPException(422,'科別識別碼不可重複')
     for p in ps:
-        if not isinstance(p,dict) or set(p)!={'id','name','departmentId','title','enabled'} or type(p.get('enabled')) is not bool:
+        if not isinstance(p,dict) or (not {'id','name','departmentId','title','enabled'}<=set(p) or bool(set(p)-{'id','name','departmentId','title','enabled','description'})) or type(p.get('enabled')) is not bool:
             raise HTTPException(422,'醫師格式不正確')
         dep=ident(p['departmentId'])
         if dep not in ids:raise HTTPException(422,'醫師必須屬於本次儲存的科別')
         physicians.append({'id':ident(p['id']),'name':string(p['name'],60,2),
                            'departmentId':dep,'title':string(p['title'],70),'enabled':p['enabled']})
+        description(p,physicians[-1])
     if len({p['id'] for p in physicians})!=len(physicians):raise HTTPException(422,'醫師識別碼不可重複')
     return {'departments':departments,'physicians':physicians}
 
@@ -1546,7 +1554,14 @@ def staff_save(payload:dict,x_doubts_staff_token:Optional[str]=Header(None)):
         current=_staff_sections(old)
         if _staff_revision(current)!=payload['expectedRevision']:
             raise HTTPException(409,'科別與醫師已有新版本，請重新登入或整理後再編輯；本次未儲存')
-        return {'clinicId':'shanlin','version':1,**sections,'updatedAt':datetime.now().isoformat()}
+        # Older clients omitting introductions must never erase an existing one.
+        for key in ('departments','physicians'):
+            previous={x['id']:x for x in current[key]}
+            for item in sections[key]:
+                old_item=previous.get(item['id'],{})
+                if 'description' not in item and 'description' in old_item:
+                    item['description']=old_item['description']
+        return {**(old or {}),'clinicId':'shanlin','version':1,**sections,'updatedAt':datetime.now().isoformat()}
     try:saved=db.reference('booking_config/clinic_staff').transaction(apply)
     except HTTPException:raise
     except Exception:raise HTTPException(503,'儲存結果尚未確認，請重新登入核對後再操作') from None
@@ -1566,34 +1581,94 @@ def public_staff():
                          'departments':departments,'physicians':physicians},headers={'Cache-Control':'no-store'})
 
 
+def _staff_intro_request(text):
+    return any(w in text for w in ('介紹','是什麼','是誰','資訊','專長','經歷','擅長','背景','學歷','資歷','服務內容','做什麼','在幹嘛','在做什麼','看什麼','治療什麼','了解','瞭解'))
+
+
+def _staff_matches(text, items):
+    # Exact published names only. Prefer the longest match when names overlap.
+    import re
+    compact=lambda s:re.sub(r'[\s／/]+','',s)
+    q=compact(text)
+    found=[x for x in items if compact(x['name']) and compact(x['name']) in q]
+    return [x for x in found if not any(x['id']!=y['id'] and compact(x['name']) in compact(y['name']) and len(compact(y['name']))>len(compact(x['name'])) for y in found)]
+
+
 def _is_staff_question(text):
     import re
     if any(w in text for w in ('科別','醫師','醫生','營養師','哪些科','什麼科','哪幾科','哪一科','哪個科')):return True
-    return bool(re.search(r'(?:有沒有|是否有|有|提供|開設).{0,25}科(?:嗎|呢|？|\?|$)',text))
+    if re.search(r'(?:有沒有|是否有|有|提供|開設).{0,25}科(?:嗎|呢|？|\?|$)',text):return True
+    if not _staff_intro_request(text) and not any(w in text for w in ('營養諮詢',)):
+        try:
+            data=_staff_read()
+            return any(text.strip(' ？?。！!')==item['name'] for item in data['departments']+data['physicians'])
+        except Exception:return False
+    if re.search(r'[\u4e00-\u9fff]{1,12}科',text) or '營養諮詢' in text:return True
+    if any(w in text for w in ('你們','診所')):return True
+    try:
+        data=_staff_read()
+        # Include unpublished/disabled names for routing only, never for disclosure.
+        return bool(_staff_matches(text,data['departments']+data['physicians']))
+    except Exception:
+        return False
+
+
+def _staff_text_messages(lines):
+    # Bound every LINE message even when one introduction contains a long paragraph.
+    text='\n'.join(lines)
+    chunks=[]
+    while text:
+        units=0;end=0
+        for char in text:
+            size=2 if ord(char)>0xffff else 1
+            if units+size>4000:break
+            units+=size;end+=1
+        if end==len(text):chunks.append(text);break
+        cut=text.rfind('\n',0,end)
+        if cut<1:cut=end
+        chunks.append(text[:cut]);text=text[cut:].lstrip('\n')
+    if len(chunks)>5:
+        chunks=chunks[:5];chunks[-1]=chunks[-1][:1900]+'\n更多資訊請聯絡診所。'
+    return [{'type':'text','text':chunk} for chunk in chunks]
 
 
 def _staff_line_messages(text):
     try:
         data=_staff_read()
-        if not data['staffInitialized']:return [{'type':'text','text':'目前尚未公告科別與醫師名單，請聯絡診所確認。'}]
+        if not data['staffInitialized']:return _staff_text_messages(['目前尚未公告科別與醫師資料，請聯絡診所確認。'])
         ds=[d for d in data['departments'] if d['enabled']]
-        if not ds:return [{'type':'text','text':'目前沒有已公告的科別與醫師資料，請聯絡診所確認。'}]
-        ps=[p for p in data['physicians'] if p['enabled']]
-        lines=['🏥 診所科別與醫師（依診所最新公告）','']
-        for i,d in enumerate(ds,1):
-            names=[p['name']+('（'+p['title']+'）' if p['title'] else '') for p in ps if p['departmentId']==d['id']]
-            lines.append(str(i)+'. '+d['name'])
-            lines.extend('　'+name for name in names)
-            if not names:lines.append('　醫師名單尚未公告')
+        ids={d['id'] for d in ds}
+        ps=[p for p in data['physicians'] if p['enabled'] and p['departmentId'] in ids]
+        if not ds:return _staff_text_messages(['目前沒有已公告的科別與醫師資料，請聯絡診所確認。'])
+        md=_staff_matches(text,ds);mp=_staff_matches(text,ps)
         if any(w in text for w in ('排班','時段','星期','週一','週二','週三','週四','週五','週六','週日','今天','明天','幾點')):
-            lines.extend(['','各醫師的個別看診時段請聯絡診所確認；此名單不代表個別醫師排班。'])
-        chunks=[];current=''
-        for line in lines:
-            if len(current)+len(line)+1>4000:chunks.append(current);current=''
-            current+=(('\n' if current else '')+line)
-        if current:chunks.append(current)
-        return [{'type':'text','text':chunk} for chunk in chunks]
+            return _staff_text_messages(['各醫師的個別看診時段請聯絡診所確認；此名單不代表個別醫師排班。'])
+        if _staff_intro_request(text):
+            selected=mp or md
+            if not mp and md and any(w in text for w in ('醫師','醫生','營養師')):
+                selected=[p for p in ps if p['departmentId'] in {d['id'] for d in md}]
+            if len(selected)!=1:
+                if not selected and ('科' in text or '營養諮詢' in text) and not any(w in text for w in ('科別','醫師','醫生','哪','什麼科')):
+                    return _staff_text_messages(['目前公告資料中找不到您詢問的科別或人員介紹，請聯絡診所確認。'])
+                return _staff_text_messages(['請問您想了解哪個科別，或哪位醫師／營養師的介紹？請提供名稱。'])
+            item=selected[0]
+            person=item in ps
+            desc=item.get('description','').strip()
+            return _staff_text_messages([item['name']+'｜'+('人員介紹／專長' if person else '科別介紹'),'',desc or '目前尚未提供這項介紹，請聯絡診所確認。'])
+        doctor=bool(mp) or any(w in text for w in ('醫師','醫生','營養師'))
+        if doctor:
+            selected=mp or [p for p in ps if not md or p['departmentId'] in {d['id'] for d in md}]
+            if '營養師' in text and not mp:selected=[p for p in selected if '營養師' in p.get('title','')]
+            if not selected:return _staff_text_messages(['目前尚未公告您詢問的醫師／營養師名單，請聯絡診所確認。'])
+            lines=['🏥 醫師與人員名單（依診所最新公告）','']
+            for i,p in enumerate(selected,1):
+                dep=next(d['name'] for d in ds if d['id']==p['departmentId'])
+                lines.append(str(i)+'. '+p['name']+('（'+p['title']+'）' if p['title'] else '')+'｜'+dep)
+            return _staff_text_messages(lines)
+        if md:return _staff_text_messages(['本診所目前公告的科別包含：'+'、'.join(d['name'] for d in md)+'。'])
+        if any(w in text for w in ('哪些','什麼','哪幾','科別','哪一科','哪個科')):
+            return _staff_text_messages(['🏥 診所科別（依診所最新公告）','']+[str(i)+'. '+d['name'] for i,d in enumerate(ds,1)])
+        return _staff_text_messages(['目前公告資料中找不到您詢問的科別，請聯絡診所確認。'])
     except Exception:
-        # Never send an outdated Dify staff answer when the live source is unavailable.
         print('Clinic staff lookup unavailable')
-        return [{'type':'text','text':'目前暫時無法取得最新科別與醫師資訊，請稍後再試或直接聯絡診所。'}]
+        return _staff_text_messages(['目前暫時無法取得最新科別與醫師資訊，請稍後再試或直接聯絡診所。'])
