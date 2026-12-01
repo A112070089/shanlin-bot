@@ -89,7 +89,9 @@ def unified_script() -> str:
     from shanlin_clinic_settings import enhance_script
     script = enhance_script(script)
     from yidian_clinic_settings_demo import enhance_script as enhance_yidian_settings_demo
-    return enhance_yidian_settings_demo(script)
+    script = enhance_yidian_settings_demo(script)
+    from yidian_question_settings_demo import enhance_script as enhance_yidian_questions_demo
+    return enhance_yidian_questions_demo(script)
 
 
 def unified_css() -> str:
