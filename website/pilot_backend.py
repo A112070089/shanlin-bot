@@ -398,7 +398,8 @@ def _legacy_url_for(path='/api/admin/login'):
         )
 
     if path not in ('/api/admin/login', '/api/admin/clinic-config', '/api/admin/change-password',
-                    '/api/admin/appointments/read-session', '/api/admin/appointments'):
+                    '/api/admin/appointments/read-session', '/api/admin/appointments',
+                    '/api/admin/clinic-staff/session', '/api/admin/clinic-staff', '/api/clinic-staff'):
         raise HTTPException(503, '不允許的山林後台 API 路徑')
 
     return 'https://shanlin-bot-production.up.railway.app' + path
@@ -716,6 +717,7 @@ def public_clinic(clinic:ClinicId):
             visible=[{k:v for k,v in item.items() if k in ('id','name','categoryId','type','description','components','price')}
                      for item in original['items']]
             source='legacy_file_unverified_preview'  # Catalog file owner is not proven by its location.
+    if clinic=='shanlin':data.update(_public_shanlin_staff())
     public={k:data.get(k,'') for k in ('name','phone','address','directions','hours','intro','elderlyDates','timeSlots','departments','physicians')}
     if clinic=='shanlin':
         # The original Shanlin config belongs to its 8001 backend; never advertise
@@ -822,6 +824,16 @@ def shanlin_login(body:LegacyLoginIn, request:Request, response:Response):
     token=new_session('shanlin',role='clinic_admin',username=body.username)
     sess=_sessions[sha256(token.encode()).hexdigest()]
     sess['legacyReadToken']=grant['readToken']
+    # Staff-only capability stays in the authenticated server session. No password retention.
+    try:
+        staff_grant=_legacy_request(_legacy_url_for('/api/admin/clinic-staff/session'),
+                                    method='POST',body={'password':body.password})
+        if (staff_grant.get('clinicId')=='shanlin' and staff_grant.get('scope')=='clinic-staff:read-write'
+                and isinstance(staff_grant.get('staffToken'),str)
+                and re.fullmatch(r'[A-Za-z0-9_-]{40,100}',staff_grant['staffToken'])):
+            sess['legacyStaffToken']=staff_grant['staffToken']
+    except (OSError,ValueError,TypeError,AttributeError,HTTPException):
+        pass  # Keep unrelated administration available; staff saves fail closed.
     sess['legacyConfig']=legacy_config
     sess['legacyConfigError']=legacy_error
     sess['legacyConfigReadAt']=now_iso() if legacy_config else None
@@ -945,17 +957,24 @@ def admin_state(sess=Depends(require_clinic)):
     config=s.read(slug,'config')
     staff_rev=staff_revision(config)
     source='pilot_local_editable'
+    staff_ready=False;staff_initialized=False;staff_error=''
     if slug=='shanlin':
         # Keep local pilot staff, but NEVER show the v3 Shanlin duplicate settings
         # as though those were sourced from the original 8001 appointment backend.
         staff={key:config.get(key,[]) for key in ('departments','physicians')}
         original=sess.get('legacyConfig')
         config=(deepcopy(original) if original else default_config('shanlin'))
+        try:
+            canonical=_staff_upstream(sess)
+            staff_ready=True;staff_initialized=canonical['staffInitialized'];staff_rev=canonical['staffRevision']
+            if staff_initialized:staff={k:canonical[k] for k in ('departments','physicians')}
+        except HTTPException as exc:
+            staff_error=exc.detail
         config.update(staff)
         source='shanlin_legacy_verified_snapshot' if original else 'shanlin_legacy_unavailable'
     current_draft=s.read(slug,'catalog_draft')
     return {'clinicId':slug,'config':config,'configSource':source,
-            'staffRevision':staff_rev,
+            'staffRevision':staff_rev,'staffReady':staff_ready,'staffInitialized':staff_initialized,'staffError':staff_error,
             'legacyConfigReadAt':sess.get('legacyConfigReadAt'),
             'legacyConfigError':sess.get('legacyConfigError',''),
             'catalogDraft':current_draft,
@@ -982,6 +1001,8 @@ def update_config(body:ConfigIn,sess=Depends(require_clinic_mutation)):
 @router.put('/api/pilot/admin/staff')
 def update_staff(body:StaffIn,sess=Depends(require_clinic_mutation)):
     slug=sess['clinic']
+    if slug=='shanlin':
+        return _staff_upstream(sess,body.model_dump())
     backend=store().backend(slug)
 
     departments=[x.model_dump() for x in body.departments]
@@ -1179,7 +1200,7 @@ def clinic_integration_state(sess=Depends(require_clinic)):
                 'yidianFirebaseConnected':False,'writebackToLegacySite':False,
                 'details':('已從原山林後台取得基本資料（本次登入唯讀快照）' if verified else
                            '尚未完成山林資料來源的歸屬核對；Railway 可能可連線，但名稱或所屬資料庫不符。請核對來源，不要重複填寫或直接複製') +
-                          '；科別醫師與 Excel 草稿只儲存於 8005，尚未寫回原預約網站。'}
+                          '；山林科別與醫師儲存後與 LINE 共用正式名單；Excel 草稿仍由本後台管理。'}
     firebase=tenant_provisioning_state()['yidian']
     yidian_firebase_configured = (
         clinic_storage_mode('yidian') == 'firebase'
@@ -1412,3 +1433,50 @@ _install_appointment_admin(router)
 # SHANLIN-CLINIC-SETTINGS-V1
 from shanlin_clinic_settings import install_routes as _install_clinic_settings
 _install_clinic_settings(router)
+
+
+# SHANLIN-STAFF-LINE-V1: use a narrowly scoped, server-side staff grant.
+def _staff_upstream(sess, body=None):
+    if sess.get('clinic')!='shanlin' or sess.get('role')!='clinic_admin':raise HTTPException(403,'僅限山林管理員')
+    token=sess.get('legacyStaffToken')
+    if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{40,100}',token):
+        raise HTTPException(409,'科別與醫師正式串接尚未就緒，請確認 LINE 服務已更新，並登出再登入')
+    req=urllib.request.Request(_legacy_url_for('/api/admin/clinic-staff'),
+        data=json.dumps(body,ensure_ascii=False).encode() if body is not None else None,
+        method='PUT' if body is not None else 'GET',
+        headers={'Content-Type':'application/json','X-DOUBTS-Staff-Token':token})
+    try:
+        with urllib.request.build_opener(_NoRedirect()).open(req,timeout=12) as res:
+            raw=res.read(128*1024+1)
+            if len(raw)>128*1024:raise ValueError()
+            data=json.loads(raw)
+        if (not isinstance(data,dict) or data.get('clinicId')!='shanlin' or type(data.get('staffInitialized')) is not bool
+            or not re.fullmatch(r'[0-9a-f]{64}',str(data.get('staffRevision','')))):
+            raise ValueError()
+        parsed=StaffIn.model_validate({'departments':data.get('departments'), 'physicians':data.get('physicians'),
+                                      'expectedRevision':data['staffRevision']})
+        sections={'departments':[x.model_dump() for x in parsed.departments], 'physicians':[x.model_dump() for x in parsed.physicians]}
+        if staff_revision(sections)!=data['staffRevision']:raise ValueError()
+        if body is not None and (not data.get('success') or sections!={k:body[k] for k in sections}):raise ValueError()
+        return {**data,**sections}
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401,403):raise HTTPException(409,'科別與醫師授權已失效，請登出再登入') from None
+        if exc.code==409:raise HTTPException(409,'科別與醫師已有新版本，請重新登入核對後再編輯') from None
+        if exc.code==422:raise HTTPException(422,'科別與醫師格式不正確，請檢查輸入') from None
+        raise HTTPException(503,'科別與醫師服務暫時無法使用；請稍後重新登入核對') from None
+    except (OSError,ValueError,TypeError,KeyError):
+        raise HTTPException(503,'無法核對正式科別與醫師資料，請重新登入確認；不會改用舊資料回覆 LINE') from None
+
+
+def _public_shanlin_staff():
+    req=urllib.request.Request(_legacy_url_for('/api/clinic-staff'),headers={'Accept':'application/json'})
+    try:
+        with urllib.request.build_opener(_NoRedirect()).open(req,timeout=5) as res:
+            raw=res.read(128*1024+1)
+        if len(raw)>128*1024:raise ValueError()
+        data=json.loads(raw)
+        if not isinstance(data,dict) or data.get('clinicId')!='shanlin':raise ValueError()
+        parsed=StaffIn.model_validate({'departments':data.get('departments'), 'physicians':data.get('physicians'),
+                                      'expectedRevision':'0'*64})
+        return {'departments':[x.model_dump() for x in parsed.departments], 'physicians':[x.model_dump() for x in parsed.physicians]}
+    except (OSError,ValueError,TypeError):raise HTTPException(503,'暫時無法取得最新科別與醫師資料') from None

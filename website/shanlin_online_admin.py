@@ -30,7 +30,8 @@ ALLOWED = {
     API+'/admin/shanlin/clinic-settings',
     API+'/admin/shanlin/clinic-settings-frame',
 }
-STORED_MUTATIONS = {API+'/admin/staff', API+'/admin/import-excel',
+# Staff now persists in the original Shanlin API, not the website volume.
+STORED_MUTATIONS = {API+'/admin/import-excel',
                     API+'/admin/catalog/draft', API+'/admin/catalog/publish'}
 
 

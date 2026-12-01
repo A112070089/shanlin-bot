@@ -16,7 +16,7 @@
   const api='/api/pilot';
   let clinic=null, publicData=null, csrf='', draft=null, savedDraft=false, draftRevision=null;
   let adminState=null, screen='chooser', workingDepartments=[], workingPhysicians=[], currentPane='overview';
-  let sourceCatalog=null, sourceLoading=false, configDirty=false, staffDirty=false;
+  let sourceCatalog=null, sourceLoading=false, configDirty=false, staffDirty=false, staffSaving=false;
   let lastStableRoute=location.pathname+location.search+location.hash;
   const money=n=>Number.isInteger(n)?'NT$'+n.toLocaleString('zh-TW'):'價格待確認';
   const escapeHTML=value=>String(value ?? '').replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':'&quot;',"'":'&#39;'}[ch]));
@@ -443,28 +443,42 @@
     }catch(err){toast(err.message,true);}
   }
   async function saveStaff(){
-    if(!adminState?.staffRevision){
-      toast('尚未取得科別與醫師版本資訊，請重新整理頁面後再試。',true);
-      return;
+    if(staffSaving)return;
+    if(!adminState?.staffRevision || (clinic==='shanlin'&&!adminState.staffReady)){
+      toast('尚未取得正式科別與醫師授權，請登出再登入。',true);return;
     }
+    const owner=clinic,state=adminState;
+    const body={departments:structuredClone(workingDepartments),physicians:structuredClone(workingPhysicians),expectedRevision:adminState.staffRevision};
+    if(clinic==='shanlin'&&!window.confirm((adminState.staffInitialized?'更新正式科別與醫師名單？':'首次啟用科別與醫師連動：請先確認已移除測試科別及測試醫師。')+'\n儲存後，LINE 的科別與醫師查詢會使用這份名單。此處沒有個別醫師排班資料。'))return;
+    staffSaving=true;renderStaffEditor();
     try{
-      const result=await request('/admin/staff',{method:'PUT',body:{
-        departments:structuredClone(workingDepartments),
-        physicians:structuredClone(workingPhysicians),
-        expectedRevision:adminState.staffRevision}});
+      const result=await request('/admin/staff',{method:'PUT',body});
+      if(clinic!==owner||adminState!==state)return;
+      if(result.clinicId && result.clinicId!==owner)throw new Error('資料來源不正確，請重新登入確認。');
       adminState.config.departments=result.departments;
       adminState.config.physicians=result.physicians;
       adminState.staffRevision=result.staffRevision;
-      staffDirty=false;
-      text('staffStatus','本診所科別與醫師已儲存 '+new Date().toLocaleTimeString('zh-TW'));
-      renderAdminChecklist();
-      toast('科別與醫師已儲存於本診所的 8005 公版，不會修改原預約網站。');
+      if(owner==='shanlin')adminState.staffInitialized=true;
+      staffDirty=JSON.stringify([workingDepartments,workingPhysicians])!==JSON.stringify([body.departments,body.physicians]);
+      text('staffStatus',(owner==='shanlin'?'正式名單已儲存，LINE 下次查詢會使用新資料。':'本診所科別與醫師已儲存。')+(staffDirty?'仍有未儲存修改。':''));
+      renderAdminChecklist();toast(owner==='shanlin'?'科別與醫師已儲存，並與 LINE 查詢共用。':'科別與醫師已儲存於本診所公版。');
     }catch(err){
-      toast(err.message,true);
-    }
+      if(clinic===owner&&adminState===state){
+        if(owner==='shanlin'&&err.status!==422){adminState.staffReady=false;adminState.staffError='儲存結果尚未核對，請登出再登入確認最新名單；尚未儲存的內容請先另行保留。';}
+        toast(err.message,true);
+      }
+    }finally{staffSaving=false;if(clinic===owner&&adminState===state)renderStaffEditor();}
   }
   function makeId(prefix){const bytes=crypto.getRandomValues(new Uint8Array(8));return prefix+'_'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');}
   function renderStaffEditor(){
+    const shanlin=clinic==='shanlin';
+    const note=$('staffPane')?.querySelector('.panel-head p');
+    if(note)note.textContent=shanlin?'儲存正式科別與醫師名單後，LINE 查詢會使用最新資料；此處不設定個別醫師排班。':'診所人員自行新增、移除科別及醫師；儲存後顯示在本診所前台。';
+    $('saveStaffBtn').disabled=staffSaving||(shanlin&&!adminState?.staffReady);
+    if(shanlin && !staffSaving){
+      if(!adminState?.staffReady)text('staffStatus',adminState?.staffError||'正式科別與醫師連線尚未就緒，請登出再登入。');
+      else if(!adminState.staffInitialized)text('staffStatus','尚未發布正式名單。以下保留原公版編輯內容；核對並移除測試資料後，按「儲存科別與醫師」才會啟用 LINE 連動。');
+    }
     const depList=$('departmentList'),docList=$('physicianList'),depSelect=$('newPhysicianDepartment');
     depList.replaceChildren();docList.replaceChildren();depSelect.replaceChildren();
     for(const d of workingDepartments){
