@@ -294,6 +294,10 @@ async def handle_text(user_id: str, reply_token: str, text: str):
             make_liff_button("📄 查看我的報告", LIFF_VERIFY_URL)
         ])
 
+    elif IS_SHANLIN and _is_staff_question(text):
+        # Deterministic fresh staff data; do not let Dify's fixed roster override it.
+        await reply_message(reply_token, _staff_line_messages(text))
+
     elif any(k in text for k in keywords_hours):
         await reply_message(reply_token, [{
             "type": "text",
@@ -1441,3 +1445,155 @@ def clinic_settings_save(payload:dict,x_admin_password:Optional[str]=Header(None
         raise HTTPException(422,'請重新載入診所設定')
     saved=_clinic_save(payload['clinic'],payload['revision'])
     return JSONResponse({'success':True,'clinicId':'shanlin','clinic':saved,'revision':_clinic_revision(saved)},headers={'Cache-Control':'no-store, private'})
+
+
+# SHANLIN-STAFF-LINE-V1: canonical clinic staff, isolated from appointments/settings.
+_STAFF_TOKENS = {}
+_STAFF_TOKEN_LOCK = RLock()
+_STAFF_TTL = 7200
+
+
+def _staff_clean(value):
+    import re
+    if not isinstance(value, dict) or set(value) != {'departments','physicians'}:
+        raise HTTPException(422, '科別與醫師欄位格式不正確')
+    ds, ps = value['departments'], value['physicians']
+    if not isinstance(ds,list) or not isinstance(ps,list) or len(ds)>40 or len(ps)>100:
+        raise HTTPException(422, '科別最多 40 筆、醫師最多 100 筆')
+    def string(v, limit, minimum=0):
+        if not isinstance(v,str) or not minimum<=len(v.strip())<=limit or any(ord(c)<32 for c in v):
+            raise HTTPException(422, '科別或醫師文字格式不正確')
+        return v.strip()
+    def ident(v):
+        if not isinstance(v,str) or not re.fullmatch(r'[a-z][a-z0-9_-]{2,39}',v):
+            raise HTTPException(422, '科別或醫師識別碼格式不正確')
+        return v
+    departments=[]; physicians=[]
+    for d in ds:
+        if not isinstance(d,dict) or set(d)!={'id','name','enabled'} or type(d.get('enabled')) is not bool:
+            raise HTTPException(422, '科別格式不正確')
+        departments.append({'id':ident(d['id']),'name':string(d['name'],50,2),'enabled':d['enabled']})
+    ids=[d['id'] for d in departments]
+    if len(set(ids))!=len(ids):raise HTTPException(422,'科別識別碼不可重複')
+    for p in ps:
+        if not isinstance(p,dict) or set(p)!={'id','name','departmentId','title','enabled'} or type(p.get('enabled')) is not bool:
+            raise HTTPException(422,'醫師格式不正確')
+        dep=ident(p['departmentId'])
+        if dep not in ids:raise HTTPException(422,'醫師必須屬於本次儲存的科別')
+        physicians.append({'id':ident(p['id']),'name':string(p['name'],60,2),
+                           'departmentId':dep,'title':string(p['title'],70),'enabled':p['enabled']})
+    if len({p['id'] for p in physicians})!=len(physicians):raise HTTPException(422,'醫師識別碼不可重複')
+    return {'departments':departments,'physicians':physicians}
+
+
+def _staff_sections(saved):
+    if saved is None:return {'departments':[],'physicians':[]}
+    if not isinstance(saved,dict) or saved.get('clinicId')!='shanlin' or saved.get('version')!=1:
+        raise HTTPException(503,'科別與醫師資料來源不正確')
+    try:return _staff_clean({k:saved.get(k,[]) for k in ('departments','physicians')})
+    except HTTPException:raise HTTPException(503,'科別與醫師資料格式不正確') from None
+
+
+def _staff_revision(sections):
+    return hashlib.sha256(json.dumps(sections,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+def _staff_read():
+    if not IS_SHANLIN:raise HTTPException(404)
+    try:saved=db.reference('booking_config/clinic_staff').get()
+    except Exception:raise HTTPException(503,'暫時無法讀取科別與醫師資料') from None
+    sections=_staff_sections(saved)
+    return {'clinicId':'shanlin',**sections,'staffRevision':_staff_revision(sections),
+            'staffInitialized':saved is not None,'updatedAt':(saved or {}).get('updatedAt')}
+
+
+def _check_staff_token(token):
+    if not IS_SHANLIN:raise HTTPException(404)
+    if not isinstance(token,str) or len(token)>100:raise HTTPException(401,'請重新登入取得科別與醫師授權')
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    with _STAFF_TOKEN_LOCK:expires=_STAFF_TOKENS.get(digest,0)
+    if expires<=time.time():raise HTTPException(401,'科別與醫師授權已到期，請登出再登入')
+
+
+@app.post('/api/admin/clinic-staff/session')
+def staff_session(payload:dict):
+    if not IS_SHANLIN:raise HTTPException(404)
+    check_admin(payload.get('password'))
+    now=time.time()
+    with _STAFF_TOKEN_LOCK:
+        for k,v in list(_STAFF_TOKENS.items()):
+            if v<=now:_STAFF_TOKENS.pop(k,None)
+        if len(_STAFF_TOKENS)>=1024:raise HTTPException(503,'科別與醫師工作階段已滿')
+        token=secrets.token_urlsafe(36)
+        _STAFF_TOKENS[hashlib.sha256(token.encode()).hexdigest()]=now+_STAFF_TTL
+    return JSONResponse({'clinicId':'shanlin','staffToken':token,'scope':'clinic-staff:read-write','expiresIn':_STAFF_TTL},headers={'Cache-Control':'no-store, private'})
+
+
+@app.get('/api/admin/clinic-staff')
+def staff_read(x_doubts_staff_token:Optional[str]=Header(None)):
+    _check_staff_token(x_doubts_staff_token)
+    return JSONResponse(_staff_read(),headers={'Cache-Control':'no-store, private'})
+
+
+@app.put('/api/admin/clinic-staff')
+def staff_save(payload:dict,x_doubts_staff_token:Optional[str]=Header(None)):
+    import re
+    _check_staff_token(x_doubts_staff_token)
+    if set(payload)!={'departments','physicians','expectedRevision'} or not isinstance(payload.get('expectedRevision'),str) or not re.fullmatch(r'[0-9a-f]{64}',payload['expectedRevision']):
+        raise HTTPException(422,'請重新載入科別與醫師資料')
+    sections=_staff_clean({k:payload[k] for k in ('departments','physicians')})
+    def apply(old):
+        current=_staff_sections(old)
+        if _staff_revision(current)!=payload['expectedRevision']:
+            raise HTTPException(409,'科別與醫師已有新版本，請重新登入或整理後再編輯；本次未儲存')
+        return {'clinicId':'shanlin','version':1,**sections,'updatedAt':datetime.now().isoformat()}
+    try:saved=db.reference('booking_config/clinic_staff').transaction(apply)
+    except HTTPException:raise
+    except Exception:raise HTTPException(503,'儲存結果尚未確認，請重新登入核對後再操作') from None
+    actual=_staff_sections(saved)
+    if actual!=sections:raise HTTPException(503,'儲存結果核對失敗，請重新登入確認')
+    return JSONResponse({'success':True,'clinicId':'shanlin',**actual,'staffRevision':_staff_revision(actual),
+                         'staffInitialized':True,'lineStaffLinked':True},headers={'Cache-Control':'no-store, private'})
+
+
+@app.get('/api/clinic-staff')
+def public_staff():
+    data=_staff_read()
+    departments=[d for d in data['departments'] if d['enabled']]
+    ids={d['id'] for d in departments}
+    physicians=[p for p in data['physicians'] if p['enabled'] and p['departmentId'] in ids]
+    return JSONResponse({'clinicId':'shanlin','staffInitialized':data['staffInitialized'],
+                         'departments':departments,'physicians':physicians},headers={'Cache-Control':'no-store'})
+
+
+def _is_staff_question(text):
+    import re
+    if any(w in text for w in ('科別','醫師','醫生','營養師','哪些科','什麼科','哪幾科','哪一科','哪個科')):return True
+    return bool(re.search(r'(?:有沒有|是否有|有|提供|開設).{0,25}科(?:嗎|呢|？|\?|$)',text))
+
+
+def _staff_line_messages(text):
+    try:
+        data=_staff_read()
+        if not data['staffInitialized']:return [{'type':'text','text':'目前尚未公告科別與醫師名單，請聯絡診所確認。'}]
+        ds=[d for d in data['departments'] if d['enabled']]
+        if not ds:return [{'type':'text','text':'目前沒有已公告的科別與醫師資料，請聯絡診所確認。'}]
+        ps=[p for p in data['physicians'] if p['enabled']]
+        lines=['🏥 診所科別與醫師（依診所最新公告）','']
+        for i,d in enumerate(ds,1):
+            names=[p['name']+('（'+p['title']+'）' if p['title'] else '') for p in ps if p['departmentId']==d['id']]
+            lines.append(str(i)+'. '+d['name'])
+            lines.extend('　'+name for name in names)
+            if not names:lines.append('　醫師名單尚未公告')
+        if any(w in text for w in ('排班','時段','星期','週一','週二','週三','週四','週五','週六','週日','今天','明天','幾點')):
+            lines.extend(['','各醫師的個別看診時段請聯絡診所確認；此名單不代表個別醫師排班。'])
+        chunks=[];current=''
+        for line in lines:
+            if len(current)+len(line)+1>4000:chunks.append(current);current=''
+            current+=(('\n' if current else '')+line)
+        if current:chunks.append(current)
+        return [{'type':'text','text':chunk} for chunk in chunks]
+    except Exception:
+        # Never send an outdated Dify staff answer when the live source is unavailable.
+        print('Clinic staff lookup unavailable')
+        return [{'type':'text','text':'目前暫時無法取得最新科別與醫師資訊，請稍後再試或直接聯絡診所。'}]
