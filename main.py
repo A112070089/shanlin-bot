@@ -1581,6 +1581,85 @@ def public_staff():
                          'departments':departments,'physicians':physicians},headers={'Cache-Control':'no-store'})
 
 
+def _staff_schedule_request(text):
+    return any(w in text for w in ('時間','有看診','有門診','週幾','周幾','哪幾天','幾時','看診時間','門診時間','看診時段','門診時段','排班','班表','時段','星期','禮拜','週一','週二','週三','週四','週五','週六','週日','週天','周一','周二','周三','周四','周五','周六','周日','今天','明天','幾點','何時','什麼時候','甚麼時候','有班','上班','下班','出診','值班','哪天','哪一天'))
+
+
+def _staff_schedule_matches(text, physicians):
+    # Support exact names first; a surname + professional title is ambiguous if shared.
+    import re
+    exact=_staff_matches(text,physicians)
+    if exact:return exact
+    found=[]
+    q=re.sub(r'\s+','',text)
+    for p in physicians:
+        base=re.sub(r'(?:先生|小姐|醫師|醫生|營養師)$','',p['name'])
+        if not base:continue
+        aliases=[base+'醫師',base+'醫生']
+        if '營養師' in p.get('title',''):aliases=[base+'營養師']
+        if any(alias in q for alias in aliases):found.append(p)
+    return found
+
+
+def _staff_schedule_lines(description, item, physicians, require_name=False):
+    """Quote explicit schedule text only; never turn clinic hours into a doctor's roster."""
+    import re
+    result=[];in_schedule=False
+    parts=re.split(r'[。！？!?；;\n]+',description or '')
+    day=r'(?:每[週周]|[週周]|星期|禮拜)[一二三四五六日天1-7]'
+    clock=r'(?:[01]?\d|2[0-3])[:：][0-5]\d|(?:\d{1,2}|[一二三四五六七八九十兩]+)點(?:半|\d{1,2}分)?'
+    period=r'上午|下午|晚上|早上|中午|晚間|全天|全日|休診|停診|不看診|沒有看診'
+    schedule_label=r'(?:看診|門診|出診|駐診|值班|上班|服務|諮詢|診療|排班|坐診)(?:的)?(?:時間|時段|日期|日|安排|時程|班表)'
+    for raw in parts:
+        part=raw.strip()
+        if not part:continue
+        named=_staff_matches(part,physicians)
+        if item.get('departmentId') and any(p['id']!=item['id'] for p in named):
+            in_schedule=False;continue
+        if require_name and item['name'] not in part:
+            continue
+        label=re.search(schedule_label,part)
+        weekday=re.search(day,part)
+        has_clock=bool(re.search(clock,part))
+        has_period=bool(re.search(period,part))
+        valid=bool((weekday and (has_period or has_clock or re.search(r'看診|門診|出診|有班|值班',part))) or (has_clock and (label or has_period)))
+        if valid:
+            # Leave introductory qualifications out of a schedule-only answer.
+            start=min(m.start() for m in (label,weekday) if m) if label or weekday else 0
+            # Do not drop a restriction/negation immediately preceding a date.
+            if re.search(r'不|未|暫停|取消|停止|只有|僅',part[:start]):start=0
+            quoted=part[start:].strip(' ,，：:')
+            if quoted and quoted not in result:result.append(quoted)
+            in_schedule=True
+        elif in_schedule and re.search(r'^(?:其餘|其他時段|其[他餘]時間|其[他餘]日期|週日|周日|星期日|例假日|國定假日|若遇|如遇)',part):
+            if part not in result:result.append(part)
+        else:in_schedule=False
+    return result
+
+
+def _staff_schedule_reply(text, ds, ps, md, mp):
+    doctor_words=any(w in text for w in ('醫師','醫生','營養師'))
+    if mp and md and any(p['departmentId'] not in {d['id'] for d in md} for p in mp):
+        return _staff_text_messages(['您提到的醫師與科別不一致，請確認想查詢哪位醫師或哪個科別的看診時間。'])
+    selected=mp or md
+    if not mp and md and doctor_words:
+        selected=[p for p in ps if p['departmentId'] in {d['id'] for d in md}]
+    if not selected and '營養師' in text:
+        selected=[p for p in ps if '營養師' in p.get('title','')]
+    if len(selected)!=1:
+        return _staff_text_messages(['請提供想查詢的醫師姓名或科別名稱，以確認對應的看診時間。'])
+    item=selected[0]
+    lines=_staff_schedule_lines(item.get('description',''),item,ps)
+    # A department's general hours are not a person's hours. Only an explicit
+    # name + schedule in the same sentence can serve as a secondary source.
+    if not lines and item in ps:
+        parent=next((d for d in ds if d['id']==item['departmentId']),None)
+        if parent:lines=_staff_schedule_lines(parent.get('description',''),item,ps,require_name=True)
+    if not lines:
+        return _staff_text_messages([item['name']+'｜看診時間','目前介紹中沒有可明確辨識的看診時間，請聯絡診所確認。'])
+    return _staff_text_messages([item['name']+'｜介紹中公告的看診時間','',*lines,'','以上為固定看診資訊，當日是否有臨時異動請向診所確認。'])
+
+
 def _staff_intro_request(text):
     return any(w in text for w in ('介紹','是什麼','是誰','資訊','專長','經歷','擅長','背景','學歷','資歷','服務內容','做什麼','在幹嘛','在做什麼','看什麼','治療什麼','了解','瞭解'))
 
@@ -1596,6 +1675,16 @@ def _staff_matches(text, items):
 
 def _is_staff_question(text):
     import re
+    if _staff_schedule_request(text):
+        # Resolve named staff before the generic clinic-hours branch, including
+        # names such as "黃先生" which contain no professional title.
+        if re.search(r'[\u4e00-\u9fff]{1,20}(?:先生|小姐|醫師|醫生|營養師)',text):return True
+        if any(w in text for w in ('看診','有班','出診','排班')) and not any(w in text for w in ('診所','你們','營業')):return True
+        try:
+            data=_staff_read()
+            if _staff_matches(text,data['departments']) or _staff_schedule_matches(text,data['physicians']):return True
+        except Exception:
+            if re.search(r'[\u4e00-\u9fff]{1,12}科',text):return True
     if any(w in text for w in ('科別','醫師','醫生','營養師','哪些科','什麼科','哪幾科','哪一科','哪個科')):return True
     if re.search(r'(?:有沒有|是否有|有|提供|開設).{0,25}科(?:嗎|呢|？|\?|$)',text):return True
     if not _staff_intro_request(text) and not any(w in text for w in ('營養諮詢',)):
@@ -1641,8 +1730,9 @@ def _staff_line_messages(text):
         ps=[p for p in data['physicians'] if p['enabled'] and p['departmentId'] in ids]
         if not ds:return _staff_text_messages(['目前沒有已公告的科別與醫師資料，請聯絡診所確認。'])
         md=_staff_matches(text,ds);mp=_staff_matches(text,ps)
-        if any(w in text for w in ('排班','時段','星期','週一','週二','週三','週四','週五','週六','週日','今天','明天','幾點')):
-            return _staff_text_messages(['各醫師的個別看診時段請聯絡診所確認；此名單不代表個別醫師排班。'])
+        if _staff_schedule_request(text):
+            mp=_staff_schedule_matches(text,ps)
+            return _staff_schedule_reply(text,ds,ps,md,mp)
         if _staff_intro_request(text):
             selected=mp or md
             if not mp and md and any(w in text for w in ('醫師','醫生','營養師')):
