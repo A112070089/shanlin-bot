@@ -223,6 +223,7 @@ async def handle_follow(user_id: str, reply_token: str):
 
 # DOUBTS-LINE-CLINIC-CONTACT-V1: canonical clinic settings, never Dify's old phone.
 def _is_clinic_phone_question(text: str) -> bool:
+    import re
     query = re.sub(r'\s+', '', str(text or '')).lower()
     # Personal booking details and LINE account help keep their existing routes.
     if re.search(r'我(?:的)?(?:電話|手機|號碼)|(?:修改|更改|更新|變更|更換).{0,8}(?:電話|手機|號碼)', query):
