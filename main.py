@@ -221,6 +221,43 @@ async def handle_follow(user_id: str, reply_token: str):
     ])
 
 
+# DOUBTS-LINE-CLINIC-CONTACT-V1: canonical clinic settings, never Dify's old phone.
+def _is_clinic_phone_question(text: str) -> bool:
+    query = re.sub(r'\s+', '', str(text or '')).lower()
+    # Personal booking details and LINE account help keep their existing routes.
+    if re.search(r'我(?:的)?(?:電話|手機|號碼)|(?:修改|更改|更新|變更|更換).{0,8}(?:電話|手機|號碼)', query):
+        return False
+    if any(word in query for word in ('電話', '电话', '市話', '專線', 'phone', 'telephone')):
+        return True
+    if 'line' in query:
+        return False
+    return any(word in query for word in ('聯絡方式', '連絡方式', '聯繫方式', '怎麼聯絡', '如何聯絡', '怎樣聯絡', '怎麼連絡', '如何連絡', '怎麼聯繫', '如何聯繫', '打幾號', '撥幾號'))
+
+
+def _clinic_contact_messages(*, address=False, hours=False):
+    # Read once per question, including across workers. Do not serve defaults on failure.
+    try:
+        clinic = db.reference('booking_config/clinic').get()
+        if not isinstance(clinic, dict):
+            raise ValueError('clinic settings unavailable')
+    except Exception:
+        return [{'type': 'text', 'text': '診所聯絡資料暫時無法讀取，請稍後再試。'}]
+    def field(key):
+        value = clinic.get(key, '')
+        return value.strip() if isinstance(value, str) else ''
+    lines = []
+    if address:
+        location = field('address')
+        lines.append('📍 ' + location if location else '診所尚未公告地址。')
+        if field('addressNote'):
+            lines.append('（' + field('addressNote') + '）')
+    phone = field('phone')
+    lines.append('📞 診所電話：' + phone if phone else '診所尚未公告聯絡電話。')
+    if hours:
+        lines.append('⭐ 門診時間\n' + field('hours') if field('hours') else '診所尚未公告門診時間。')
+    return [{'type': 'text', 'text': '\n\n'.join(lines)}]
+
+
 async def handle_text(user_id: str, reply_token: str, text: str):
     keywords_booking = ["預約", "體檢", "健檢", "掛號"]
     keywords_verify  = ["綁定", "驗證", "身分證"]
@@ -298,6 +335,12 @@ async def handle_text(user_id: str, reply_token: str, text: str):
         # Deterministic fresh staff data; do not let Dify's fixed roster override it.
         await reply_message(reply_token, _staff_line_messages(text))
 
+    elif IS_SHANLIN and _is_clinic_phone_question(text):
+        await reply_message(reply_token, _clinic_contact_messages(
+            address=any(k in text for k in keywords_address),
+            hours=any(k in text for k in keywords_hours) or '營業' in text
+        ))
+
     elif any(k in text for k in keywords_hours):
         await reply_message(reply_token, [{
             "type": "text",
@@ -306,6 +349,9 @@ async def handle_text(user_id: str, reply_token: str, text: str):
                 f"{get_clinic()['hours']}"
             )
         }])
+
+    elif IS_SHANLIN and any(k in text for k in keywords_address):
+        await reply_message(reply_token, _clinic_contact_messages(address=True))
 
     elif any(k in text for k in keywords_address):
         await reply_message(reply_token, [{
