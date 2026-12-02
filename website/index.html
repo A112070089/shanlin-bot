@@ -1882,9 +1882,6 @@ html:root body.doubts-home-v8 #chat-widget .quick-actions.doubts-first-question 
     let mediaRecorder, globalStream = null;
     let lastAiMessage = "您好！我是健檢預約小幫手。請問您想預約第一、第二還是第三方案呢？";
 
-    let availableVoices = [];
-    function loadVoices() { availableVoices = window.speechSynthesis.getVoices(); }
-    if ('speechSynthesis' in window) { window.speechSynthesis.onvoiceschanged = loadVoices; }
     let lastSpokenText = "";
 
         // 將日期轉成較自然的中文朗讀方式
@@ -2083,14 +2080,7 @@ if (pauseBtn) {
   );
   utterance.lang = "zh-TW";
 
-  const voices = window.speechSynthesis.getVoices();
-  const bestVoice =
-    voices.find(v => v.lang === "zh-TW") ||
-    voices.find(v => v.lang.startsWith("zh"));
-
-  if (bestVoice) {
-    utterance.voice = bestVoice;
-  }
+  // Use the same default zh-TW voice as ordinary playback.
 
   utterance.rate = 1.05;
 
@@ -5902,7 +5892,7 @@ window.ClinicDialogueFaqV10 = {
   
   <!-- DOUBTS-LIVESCAN-V2 -->
   <script defer src="./idscan/idscan_paddle_v1.js?v=surname1"></script>
-<script defer src="./doubts_mobile_v7.js?v=7"></script>
+<script defer src="./doubts_mobile_v7.js?v=default-mandarin-v1"></script>
   <script defer src="./eligibility-navigation.js?v=1"></script>
 
 <script data-home-top-fix="v3">

@@ -283,7 +283,8 @@ html body.dm-v7 .dm-toolbar .dm-controls button{min-height:48px!important;}
      if(turn!==speechTurn)return resolve(false);
      if(!window.speechSynthesis||!window.SpeechSynthesisUtterance)return resolve(false);
      const item=new SpeechSynthesisUtterance(text);utterance=item;item.lang=lang;item.rate=rate;
-     const voices=speechSynthesis.getVoices();item.voice=voices.find(v=>v.lang===lang)||voices.find(v=>v.lang.startsWith(lang.slice(0,2)))||null;
+     // DOUBTS-DEFAULT-MANDARIN-VOICE-V1: restore the previous iPhone fix.
+     // Leave voice unset so the OS chooses its default voice for item.lang.
      let timer,done=false;
      const settle=ok=>{if(done)return;done=true;clearTimeout(timer);if(settleSpeech===settle)settleSpeech=null;resolve(ok);};
      settleSpeech=settle;

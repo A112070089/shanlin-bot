@@ -1884,9 +1884,6 @@ html body #header .navbar-brand span {
         synth.cancel();
         const token = selfPayMandarinGeneration;
         const sections = splitSelfPaySpeechText(content);
-        const voices = synth.getVoices();
-        const taiwanVoice = voices.find(v =>
-          /^zh[-_](TW|Hant)/i.test(v.lang) || /Taiwan/i.test(v.name));
         let idx = 0;
         function playNext() {
           if (token !== selfPayMandarinGeneration || idx >= sections.length) {
@@ -1897,7 +1894,7 @@ html body #header .navbar-brand span {
           utterance.lang = "zh-TW";
           utterance.rate = window.YidianSpeech ? window.YidianSpeech.getRate() : 0.88;
           utterance.pitch = 1;
-          if (taiwanVoice) utterance.voice = taiwanVoice;
+          // Leave the voice unset, matching the other Mandarin playback paths.
           utterance.onend = () => {
             if (token === selfPayMandarinGeneration) playNext();
           };
@@ -7109,8 +7106,6 @@ selfPayTime:
       "";
 
 
-    let captchaVoices =
-      [];
 
 
     /* ---------------------------------------------------------
@@ -7421,49 +7416,6 @@ selfPayTime:
        載入驗證碼語音
     --------------------------------------------------------- */
 
-    function loadCaptchaVoices() {
-
-      if (
-        !(
-          "speechSynthesis"
-          in window
-        )
-      ) {
-
-        return;
-
-      }
-
-
-      captchaVoices =
-        window
-          .speechSynthesis
-          .getVoices();
-
-    }
-
-
-    if (
-      "speechSynthesis"
-      in window
-    ) {
-
-      loadCaptchaVoices();
-
-
-      window
-        .speechSynthesis
-        .addEventListener(
-
-          "voiceschanged",
-
-          loadCaptchaVoices
-
-        );
-
-    }
-
-
     /* ---------------------------------------------------------
        驗證碼語音播放
     --------------------------------------------------------- */
@@ -7521,106 +7473,7 @@ selfPayTime:
         "zh-TW";
 
 
-      if (
-        captchaVoices.length ===
-        0
-      ) {
-
-        captchaVoices =
-
-          window
-            .speechSynthesis
-            .getVoices();
-
-      }
-
-
-      const bestVoice =
-
-        captchaVoices.find(
-
-          function (voice) {
-
-            return (
-
-              voice.name.includes(
-                "Google"
-              ) &&
-
-              voice.lang ===
-                "zh-TW"
-
-            );
-
-          }
-
-        ) ||
-
-        captchaVoices.find(
-
-          function (voice) {
-
-            return (
-
-              voice.name.includes(
-                "Google"
-              ) &&
-
-              voice.lang.includes(
-                "zh"
-              )
-
-            );
-
-          }
-
-        ) ||
-
-        captchaVoices.find(
-
-          function (voice) {
-
-            return voice.name.includes(
-              "Microsoft Yating"
-            );
-
-          }
-
-        ) ||
-
-        captchaVoices.find(
-
-          function (voice) {
-
-            return voice.name.includes(
-              "Microsoft HsiaoChen"
-            );
-
-          }
-
-        ) ||
-
-        captchaVoices.find(
-
-          function (voice) {
-
-            return (
-              voice.lang ===
-              "zh-TW"
-            );
-
-          }
-
-        );
-
-
-      if (bestVoice) {
-
-        utterance.voice =
-          bestVoice;
-
-      }
-
+      // Keep captcha playback on the same default zh-TW voice.
 
       utterance.rate =
         window.YidianSpeech ? window.YidianSpeech.getRate() : 0.8;
@@ -7890,7 +7743,7 @@ selfPayTime:
   
   <!-- DOUBTS-LIVESCAN-V2 -->
   <script defer src="./idscan/idscan_paddle_v1.js?v=friendly4"></script>
-<script defer src="./doubts_mobile_v7.js?v=twd-no-emoji-v2"></script>
+<script defer src="./doubts_mobile_v7.js?v=default-mandarin-v1"></script>
 <script defer src="./shanlin_online_birthday_picker.js?v=roc-prefill-v2"></script>
 </body>
 
