@@ -1092,15 +1092,22 @@ html body.dm-v7 .dm-toolbar .dm-controls button{min-height:48px!important;}
    document.documentElement.lang=interfaceLanguage==='en'?'en':'zh-Hant';
  }
 
- // DOUBTS-MOBILE-KEYBOARD-FRAME-V2
+ // DOUBTS-MOBILE-KEYBOARD-FRAME-V3
  function installKeyboardFrame(){
    const inputs='#chat-input,#selfpay-chat-input';
    const mobile=window.matchMedia('(max-width:600px)');
    const roots=[document.getElementById('chat-widget'),document.getElementById('selfpay-chat-overlay')].filter(Boolean);
    if(!roots.length)return;
-   const style=document.createElement('style');style.id='dm-keyboard-frame-v2';
+   const style=document.createElement('style');style.id='dm-keyboard-frame-v3';
    style.textContent=`
 @media(max-width:600px){
+/* The legacy index.css transition:all .3s must not animate viewport geometry.
+   Keep this outside .dm-keyboard-frame so dismissing the keyboard cannot animate back. */
+html body.dm-v7 #chat-widget,
+html body.dm-v7 #selfpay-chat-overlay,
+html body.dm-v7 #selfpay-chat-overlay .selfpay-chat-box{
+ transition:none!important;animation:none!important;
+}
 .dm-keyboard-blanket{position:fixed!important;inset:-100vh -100vw!important;background:#e1ecf1!important;z-index:2147482999!important;pointer-events:none!important;}
 .dm-keyboard-blanket[hidden]{display:none!important;}
 html body.dm-v7 #chat-widget.dm-keyboard-frame,
