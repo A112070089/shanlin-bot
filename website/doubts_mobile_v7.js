@@ -1092,18 +1092,20 @@ html body.dm-v7 .dm-toolbar .dm-controls button{min-height:48px!important;}
    document.documentElement.lang=interfaceLanguage==='en'?'en':'zh-Hant';
  }
 
- // DOUBTS-MOBILE-KEYBOARD-FRAME-V1
+ // DOUBTS-MOBILE-KEYBOARD-FRAME-V2
  function installKeyboardFrame(){
    const inputs='#chat-input,#selfpay-chat-input';
    const mobile=window.matchMedia('(max-width:600px)');
    const roots=[document.getElementById('chat-widget'),document.getElementById('selfpay-chat-overlay')].filter(Boolean);
    if(!roots.length)return;
-   const style=document.createElement('style');style.id='dm-keyboard-frame-v1';
+   const style=document.createElement('style');style.id='dm-keyboard-frame-v2';
    style.textContent=`
 @media(max-width:600px){
+.dm-keyboard-blanket{position:fixed!important;inset:-100vh -100vw!important;background:#e1ecf1!important;z-index:2147482999!important;pointer-events:none!important;}
+.dm-keyboard-blanket[hidden]{display:none!important;}
 html body.dm-v7 #chat-widget.dm-keyboard-frame,
 html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame{
- position:fixed!important;inset:auto!important;top:var(--dm-keyboard-top,0px)!important;left:var(--dm-keyboard-left,0px)!important;
+ z-index:2147483000!important;position:fixed!important;inset:auto!important;top:var(--dm-keyboard-top,0px)!important;left:var(--dm-keyboard-left,0px)!important;
  width:var(--dm-keyboard-width,100%)!important;max-width:none!important;height:var(--dm-keyboard-height)!important;max-height:var(--dm-keyboard-height)!important;
  min-height:0!important;margin:0!important;padding:0!important;transform:none!important;box-sizing:border-box!important;overflow:hidden!important;
 }
@@ -1127,7 +1129,8 @@ html body.dm-v7 #chat-widget.dm-keyboard-frame .chat-close-btn,
 html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame #selfpay-close-btn{min-width:48px!important;min-height:48px!important;display:flex!important;align-items:center!important;justify-content:center!important;}
 }`;
    document.head.append(style);
-   let frame=0,blurTimer=0,locked=null,owner=null,keyboardSeen=false,dismissedInput=null;
+   const blanket=document.createElement('div');blanket.className='dm-keyboard-blanket';blanket.hidden=true;blanket.setAttribute('aria-hidden','true');document.body.append(blanket);
+   let frame=0,blurTimer=0,locked=null,owner=null,keyboardSeen=false,dismissedInput=null,primedInput=null,settleFrame=0,settleUntil=0;
    const props=['position','top','left','width','overflow'];
    function unlock(){
      if(!locked)return;const previous=locked;locked=null;
@@ -1141,12 +1144,13 @@ html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame #selfpay-close-btn{min-w
      if(old)document.documentElement.style.setProperty('scroll-behavior',old,priority);else document.documentElement.style.removeProperty('scroll-behavior');
    }
    function clear(){
+     blanket.hidden=true;
      for(const root of roots){if(root.classList.contains('dm-keyboard-frame'))root.classList.remove('dm-keyboard-frame');for(const name of ['top','left','width','height'])root.style.removeProperty('--dm-keyboard-'+name);}
      document.documentElement.classList.remove('dm-keyboard');owner=null;keyboardSeen=false;unlock();
    }
    function visible(root){return root&&getComputedStyle(root).display!=='none'&&getComputedStyle(root).visibility!=='hidden';}
    function update(){
-     frame=0;const active=document.activeElement;
+     frame=0;const active=primedInput||document.activeElement;
      const target=active?.matches?.(inputs)?active.closest('#chat-widget,#selfpay-chat-overlay'):owner;
      const vv=window.visualViewport;
      // Pinch zoom stays native; do not fit the layout to the magnified viewport.
@@ -1162,7 +1166,7 @@ html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame #selfpay-close-btn{min-w
        document.body.style.setProperty('top',-locked.y+'px','important');document.body.style.setProperty('left',-locked.x+'px','important');
        document.body.style.setProperty('width','100%','important');document.body.style.setProperty('overflow','hidden','important');
      }
-     owner=target;
+     owner=target;blanket.hidden=false;
      for(const root of roots)root.classList.toggle('dm-keyboard-frame',root===target);
      for(const [name,value] of Object.entries({top:vv?.offsetTop||0,left:vv?.offsetLeft||0,width:vv?.width||window.innerWidth,height:vv?.height||window.innerHeight})){
        const next=value+'px';if(target.style.getPropertyValue('--dm-keyboard-'+name)!==next)target.style.setProperty('--dm-keyboard-'+name,next);
@@ -1170,14 +1174,34 @@ html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame #selfpay-close-btn{min-w
      document.documentElement.classList.add('dm-keyboard');
    }
    function schedule(){if(!frame)frame=requestAnimationFrame(update);}
-   document.addEventListener('focusin',event=>{if(!event.target.matches?.(inputs))return;clearTimeout(blurTimer);blurTimer=0;dismissedInput=null;schedule();},true);
+   function settle(){
+     settleUntil=performance.now()+800;
+     if(settleFrame)return;
+     const tick=()=>{
+       settleFrame=0;update();
+       if(owner&&performance.now()<settleUntil)settleFrame=requestAnimationFrame(tick);
+     };
+     settleFrame=requestAnimationFrame(tick);
+   }
+   // Prepare BEFORE Safari's default focus/pan, while the tap is still a user gesture.
+   document.addEventListener('pointerdown',event=>{
+     const input=event.target.closest?.(inputs);const vv=window.visualViewport;
+     if(!input||!mobile.matches||!visible(input.closest('#chat-widget,#selfpay-chat-overlay'))||(vv&&Math.abs(vv.scale-1)>.05))return;
+     clearTimeout(blurTimer);blurTimer=0;dismissedInput=null;
+     primedInput=input;update();primedInput=null;
+     if(document.activeElement!==input&&event.cancelable){
+       event.preventDefault();input.focus({preventScroll:true});
+     }
+     update();settle();
+   },{capture:true,passive:false});
+   document.addEventListener('focusin',event=>{if(!event.target.matches?.(inputs))return;clearTimeout(blurTimer);blurTimer=0;dismissedInput=null;update();settle();},true);
    document.addEventListener('focusout',event=>{if(!event.target.matches?.(inputs))return;clearTimeout(blurTimer);blurTimer=setTimeout(()=>{blurTimer=0;schedule();},300);},true);
-   window.visualViewport?.addEventListener('resize',schedule,{passive:true});
-   window.visualViewport?.addEventListener('scroll',schedule,{passive:true});
+   window.visualViewport?.addEventListener('resize',update,{passive:true});
+   window.visualViewport?.addEventListener('scroll',update,{passive:true});
    window.addEventListener('resize',schedule,{passive:true});
    window.addEventListener('orientationchange',schedule,{passive:true});
    window.addEventListener('pageshow',schedule);
-   window.addEventListener('pagehide',()=>{clearTimeout(blurTimer);blurTimer=0;clear();});
+   window.addEventListener('pagehide',()=>{clearTimeout(blurTimer);blurTimer=0;cancelAnimationFrame(settleFrame);settleFrame=0;clear();});
    const observer=new MutationObserver(schedule);
    for(const root of roots)observer.observe(root,{attributes:true,attributeFilter:['style','class']});
    schedule();
