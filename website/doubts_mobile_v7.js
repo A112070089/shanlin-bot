@@ -1092,8 +1092,99 @@ html body.dm-v7 .dm-toolbar .dm-controls button{min-height:48px!important;}
    document.documentElement.lang=interfaceLanguage==='en'?'en':'zh-Hant';
  }
 
+ // DOUBTS-MOBILE-KEYBOARD-FRAME-V1
+ function installKeyboardFrame(){
+   const inputs='#chat-input,#selfpay-chat-input';
+   const mobile=window.matchMedia('(max-width:600px)');
+   const roots=[document.getElementById('chat-widget'),document.getElementById('selfpay-chat-overlay')].filter(Boolean);
+   if(!roots.length)return;
+   const style=document.createElement('style');style.id='dm-keyboard-frame-v1';
+   style.textContent=`
+@media(max-width:600px){
+html body.dm-v7 #chat-widget.dm-keyboard-frame,
+html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame{
+ position:fixed!important;inset:auto!important;top:var(--dm-keyboard-top,0px)!important;left:var(--dm-keyboard-left,0px)!important;
+ width:var(--dm-keyboard-width,100%)!important;max-width:none!important;height:var(--dm-keyboard-height)!important;max-height:var(--dm-keyboard-height)!important;
+ min-height:0!important;margin:0!important;padding:0!important;transform:none!important;box-sizing:border-box!important;overflow:hidden!important;
+}
+html body.dm-v7 #chat-widget.dm-keyboard-frame{flex-direction:column!important;}
+html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame .selfpay-chat-box{
+ width:100%!important;max-width:none!important;height:100%!important;max-height:100%!important;min-height:0!important;margin:0!important;transform:none!important;border-radius:0!important;
+}
+html body.dm-v7 .dm-keyboard-frame .dm-toolbar{display:none!important;}
+html body.dm-v7 #chat-widget.dm-keyboard-frame #chat-header,
+html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame .selfpay-chat-header{padding:8px 12px!important;display:flex!important;align-items:center!important;justify-content:space-between!important;}
+html body.dm-v7 #chat-widget.dm-keyboard-frame #chat-title,
+html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame .selfpay-chat-header>div{min-width:0!important;flex:1 1 auto!important;max-height:calc(var(--dm-keyboard-height) / 3 - 16px)!important;overflow:auto!important;}
+html body.dm-v7 #chat-widget.dm-keyboard-frame .header-icons{flex:0 0 auto!important;}
+html body.dm-v7 #chat-widget.dm-keyboard-frame #chat-body,
+html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame #selfpay-chat-body{flex:1 1 0!important;min-height:32px!important;overflow:auto!important;}
+html body.dm-v7 #chat-widget.dm-keyboard-frame .quick-actions{display:grid!important;max-height:25%!important;overflow:auto!important;}
+html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame #selfpay-chat-options{max-height:25%!important;overflow:auto!important;}
+html body.dm-v7 #chat-widget.dm-keyboard-frame #chat-footer,
+html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame .selfpay-chat-input-area{position:static!important;inset:auto!important;transform:none!important;padding:8px 12px!important;}
+html body.dm-v7 #chat-widget.dm-keyboard-frame .chat-close-btn,
+html body.dm-v7 #selfpay-chat-overlay.dm-keyboard-frame #selfpay-close-btn{min-width:48px!important;min-height:48px!important;display:flex!important;align-items:center!important;justify-content:center!important;}
+}`;
+   document.head.append(style);
+   let frame=0,blurTimer=0,locked=null,owner=null,keyboardSeen=false,dismissedInput=null;
+   const props=['position','top','left','width','overflow'];
+   function unlock(){
+     if(!locked)return;const previous=locked;locked=null;
+     for(const [name,value,priority] of previous.styles){
+       if(value)document.body.style.setProperty(name,value,priority);else document.body.style.removeProperty(name);
+     }
+     const old=document.documentElement.style.getPropertyValue('scroll-behavior');
+     const priority=document.documentElement.style.getPropertyPriority('scroll-behavior');
+     document.documentElement.style.setProperty('scroll-behavior','auto','important');
+     window.scrollTo(previous.x,previous.y);
+     if(old)document.documentElement.style.setProperty('scroll-behavior',old,priority);else document.documentElement.style.removeProperty('scroll-behavior');
+   }
+   function clear(){
+     for(const root of roots){if(root.classList.contains('dm-keyboard-frame'))root.classList.remove('dm-keyboard-frame');for(const name of ['top','left','width','height'])root.style.removeProperty('--dm-keyboard-'+name);}
+     document.documentElement.classList.remove('dm-keyboard');owner=null;keyboardSeen=false;unlock();
+   }
+   function visible(root){return root&&getComputedStyle(root).display!=='none'&&getComputedStyle(root).visibility!=='hidden';}
+   function update(){
+     frame=0;const active=document.activeElement;
+     const target=active?.matches?.(inputs)?active.closest('#chat-widget,#selfpay-chat-overlay'):owner;
+     const vv=window.visualViewport;
+     // Pinch zoom stays native; do not fit the layout to the magnified viewport.
+     if(!mobile.matches||!visible(target)||(vv&&Math.abs(vv.scale-1)>.05)){clear();return;}
+     if(!active?.matches?.(inputs)&&!blurTimer){clear();return;}
+     const reduced=(vv?.height||window.innerHeight)<Math.max(window.innerHeight,document.documentElement.clientHeight)-100;
+     if(active===dismissedInput&&!reduced){clear();return;}
+     if(reduced){dismissedInput=null;keyboardSeen=true;}
+     else if(keyboardSeen){dismissedInput=active;clear();return;}
+     if(!locked){
+       locked={x:window.scrollX,y:window.scrollY,styles:props.map(name=>[name,document.body.style.getPropertyValue(name),document.body.style.getPropertyPriority(name)])};
+       document.body.style.setProperty('position','fixed','important');
+       document.body.style.setProperty('top',-locked.y+'px','important');document.body.style.setProperty('left',-locked.x+'px','important');
+       document.body.style.setProperty('width','100%','important');document.body.style.setProperty('overflow','hidden','important');
+     }
+     owner=target;
+     for(const root of roots)root.classList.toggle('dm-keyboard-frame',root===target);
+     for(const [name,value] of Object.entries({top:vv?.offsetTop||0,left:vv?.offsetLeft||0,width:vv?.width||window.innerWidth,height:vv?.height||window.innerHeight})){
+       const next=value+'px';if(target.style.getPropertyValue('--dm-keyboard-'+name)!==next)target.style.setProperty('--dm-keyboard-'+name,next);
+     }
+     document.documentElement.classList.add('dm-keyboard');
+   }
+   function schedule(){if(!frame)frame=requestAnimationFrame(update);}
+   document.addEventListener('focusin',event=>{if(!event.target.matches?.(inputs))return;clearTimeout(blurTimer);blurTimer=0;dismissedInput=null;schedule();},true);
+   document.addEventListener('focusout',event=>{if(!event.target.matches?.(inputs))return;clearTimeout(blurTimer);blurTimer=setTimeout(()=>{blurTimer=0;schedule();},300);},true);
+   window.visualViewport?.addEventListener('resize',schedule,{passive:true});
+   window.visualViewport?.addEventListener('scroll',schedule,{passive:true});
+   window.addEventListener('resize',schedule,{passive:true});
+   window.addEventListener('orientationchange',schedule,{passive:true});
+   window.addEventListener('pageshow',schedule);
+   window.addEventListener('pagehide',()=>{clearTimeout(blurTimer);blurTimer=0;clear();});
+   const observer=new MutationObserver(schedule);
+   for(const root of roots)observer.observe(root,{attributes:true,attributeFilter:['style','class']});
+   schedule();
+ }
+
  function init(){
-   document.body.classList.add('dm-v7');installSiteLanguage();
+   document.body.classList.add('dm-v7');installSiteLanguage();installKeyboardFrame();
    const widget=document.getElementById('chat-widget'),chat=document.getElementById('chat-body');
    if(widget&&chat)attachToolbar(widget,chat);
    const formBody=document.getElementById('selfpay-chat-body');if(formBody)attachToolbar(formBody.parentElement,formBody);
