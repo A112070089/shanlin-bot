@@ -90,7 +90,9 @@
    $('confirm-check').checked=false;$('confirm-check').disabled=!finished||!valid(fields());$('apply').disabled=true;
    error(finished?Object.values(problems).filter(Boolean).join(' '):'');
  }
- function showFields(data){for(const key of ['name','pid','birthday'])$(key).value=data[key]||'';validate();}
+ // Correct only this known OCR character before review; preserve manual edits and other name characters.
+ function ocrNameForReview(value){return String(value||'').replace(/陈/g,'陳');}
+ function showFields(data){for(const key of ['name','pid','birthday'])$(key).value=key==='name'?ocrNameForReview(data[key]):data[key]||'';validate();}
  function makeUI(){
    if(root)return;
    const style=document.createElement('style');style.textContent=styleText;document.head.appendChild(style);
